@@ -11,12 +11,12 @@ class QToolButton;
 class AudioLevelControl final : public QWidget {
     Q_OBJECT
 public:
-    explicit AudioLevelControl(AudioEndpoint endpoint, QWidget* parent);
-    void setLevels(AudioEndpoint endpoint, const AudioLevels& levels);
+    explicit AudioLevelControl(QWidget* parent);
+    void setLevels(const AudioLevels& levels);
 
 signals:
-    void volumeRequested(AudioEndpoint endpoint, const QString& deviceId, int percent);
-    void muteRequested(AudioEndpoint endpoint, const QString& deviceId, bool muted);
+    void volumeRequested(const QString& deviceId, int percent);
+    void muteRequested(const QString& deviceId, bool muted);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -26,10 +26,8 @@ private:
     void syncSlider();
     void syncMuteControl();
 
-    AudioEndpoint endpoint_;
     AudioLevels levels_;
     QString dragDeviceId_;
-    QString description_;
     QToolButton* muteButton_;
     QLabel* percent_;
     QLabel* deviceLabel_;

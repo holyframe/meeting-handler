@@ -30,29 +30,49 @@ QString endpointName(IMMDevice* device) {
     return name;
 }
 
-bool isActiveMicrophone(const ComPtr<IMMDevice>& device) {
+bool isActiveOutput(const ComPtr<IMMDevice>& device) {
     DWORD state = 0;
     ComPtr<IMMEndpoint> endpoint;
     EDataFlow flow{};
     return device && SUCCEEDED(device->GetState(&state)) && state == DEVICE_STATE_ACTIVE &&
-           SUCCEEDED(device.As(&endpoint)) && SUCCEEDED(endpoint->GetDataFlow(&flow)) && flow == eCapture;
+           SUCCEEDED(device.As(&endpoint)) && SUCCEEDED(endpoint->GetDataFlow(&flow)) && flow == eRender;
+}
 }
 
-struct Endpoint {
+struct WindowsAudioLevels::PlaybackDevice {
+    ComPtr<IMMDeviceEnumerator> enumerator;
     QString id;
     QString name;
     ComPtr<IAudioEndpointVolume> volume;
     ComPtr<IAudioMeterInformation> meter;
     AudioLevels lastPublished;
 
-    void bind(IMMDevice* device) {
-        const auto nextId = endpointId(device);
+    IMMDeviceEnumerator* deviceEnumerator() {
+        if (!enumerator)
+            ::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+                               IID_PPV_ARGS(enumerator.GetAddressOf()));
+        return enumerator.Get();
+    }
+
+    void refresh(const QString& selectedId) {
+        ComPtr<IMMDevice> device;
+        if (auto* source = deviceEnumerator()) {
+            HRESULT result;
+            if (selectedId.isEmpty()) {
+                result = source->GetDefaultAudioEndpoint(eRender, eConsole, device.GetAddressOf());
+            } else {
+                result = source->GetDevice(reinterpret_cast<LPCWSTR>(selectedId.utf16()), device.GetAddressOf());
+                if (!isActiveOutput(device)) device.Reset();
+            }
+            if (FAILED(result) && result != E_NOTFOUND) enumerator.Reset();
+        }
+        const auto nextId = endpointId(device.Get());
         if (nextId != id) {
             volume.Reset();
             meter.Reset();
             id = nextId;
         }
-        name = id.isEmpty() ? QString{} : endpointName(device);
+        name = id.isEmpty() ? QString{} : endpointName(device.Get());
         if (id.isEmpty()) return;
         if (!volume) device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
                                      reinterpret_cast<void**>(volume.GetAddressOf()));
@@ -81,42 +101,6 @@ struct Endpoint {
         return levels;
     }
 };
-}
-
-struct WindowsAudioLevels::Devices {
-    ComPtr<IMMDeviceEnumerator> enumerator;
-    Endpoint microphone;
-    Endpoint speakers;
-
-    Endpoint& endpoint(AudioEndpoint kind) {
-        return kind == AudioEndpoint::Microphone ? microphone : speakers;
-    }
-
-    IMMDeviceEnumerator* deviceEnumerator() {
-        if (!enumerator)
-            ::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
-                               IID_PPV_ARGS(enumerator.GetAddressOf()));
-        return enumerator.Get();
-    }
-
-    Endpoint& refresh(AudioEndpoint kind, const QString& microphoneId = {}) {
-        ComPtr<IMMDevice> device;
-        if (auto* source = deviceEnumerator()) {
-            HRESULT result;
-            if (kind == AudioEndpoint::Microphone && !microphoneId.isEmpty()) {
-                result = source->GetDevice(reinterpret_cast<LPCWSTR>(microphoneId.utf16()), device.GetAddressOf());
-                if (!isActiveMicrophone(device)) device.Reset();
-            } else {
-                const auto flow = kind == AudioEndpoint::Microphone ? eCapture : eRender;
-                result = source->GetDefaultAudioEndpoint(flow, eConsole, device.GetAddressOf());
-            }
-            if (FAILED(result) && result != E_NOTFOUND) enumerator.Reset();
-        }
-        auto& selected = endpoint(kind);
-        selected.bind(device.Get());
-        return selected;
-    }
-};
 
 WindowsAudioLevels::WindowsAudioLevels() : timer_(new QTimer(this)) {
     timer_->setInterval(100);
@@ -124,59 +108,45 @@ WindowsAudioLevels::WindowsAudioLevels() : timer_(new QTimer(this)) {
 }
 
 WindowsAudioLevels::~WindowsAudioLevels() {
-    devices_.reset();
+    device_.reset();
     if (initializedCom_) ::CoUninitialize();
 }
 
-bool WindowsAudioLevels::ensureDevices() {
-    if (!devices_) {
+bool WindowsAudioLevels::ensureDevice() {
+    if (!device_) {
         const HRESULT result = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(result) && result != RPC_E_CHANGED_MODE) return false;
         initializedCom_ = SUCCEEDED(result);
-        devices_ = std::make_unique<Devices>();
+        device_ = std::make_unique<PlaybackDevice>();
     }
     return true;
 }
 
-void WindowsAudioLevels::listMicrophones() {
-    QList<MicrophoneDevice> microphones;
-    auto* enumerator = ensureDevices() ? devices_->deviceEnumerator() : nullptr;
-    ComPtr<IMMDeviceCollection> inputs;
+void WindowsAudioLevels::listOutputDevices() {
+    QList<SoundOutputDevice> devices;
+    auto* source = ensureDevice() ? device_->deviceEnumerator() : nullptr;
+    ComPtr<IMMDeviceCollection> outputs;
     UINT count = 0;
-    if (enumerator && SUCCEEDED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, inputs.GetAddressOf())) &&
-        SUCCEEDED(inputs->GetCount(&count))) {
-        for (UINT index = 0; index < count; ++index) {
-            ComPtr<IMMDevice> device;
-            if (FAILED(inputs->Item(index, device.GetAddressOf()))) continue;
-            const auto id = endpointId(device.Get());
+    if (source && SUCCEEDED(source->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, outputs.GetAddressOf())) &&
+        SUCCEEDED(outputs->GetCount(&count))) {
+        for (UINT i = 0; i < count; ++i) {
+            ComPtr<IMMDevice> output;
+            if (FAILED(outputs->Item(i, output.GetAddressOf()))) continue;
+            const QString id = endpointId(output.Get());
             if (id.isEmpty()) continue;
-            const auto name = endpointName(device.Get());
-            microphones.append({id, name.isEmpty() ? id : name});
+            const QString name = endpointName(output.Get());
+            devices.append({id, name.isEmpty() ? id : name});
         }
     }
-    emit microphonesListed(microphones);
+    emit outputDevicesListed(devices);
 }
 
-void WindowsAudioLevels::selectMicrophone(const QString& deviceId) {
-    microphoneDeviceId_ = deviceId;
-    if (devices_) {
-        devices_->refresh(AudioEndpoint::Microphone, microphoneDeviceId_);
-        publish(AudioEndpoint::Microphone, true);
+void WindowsAudioLevels::selectOutputDevice(const QString& deviceId) {
+    selectedOutputId_ = deviceId;
+    if (device_) {
+        device_->refresh(selectedOutputId_);
+        publish(true);
     }
-}
-
-void WindowsAudioLevels::toggleMicrophoneMute() {
-    constexpr auto kind = AudioEndpoint::Microphone;
-    if (ensureDevices()) {
-        // A global shortcut can run while the toolbar's level polling is paused.
-        const AudioLevels current = devices_->refresh(kind, microphoneDeviceId_).read();
-        if (current.muted.has_value()) {
-            setMuted(kind, current.deviceId, !*current.muted);
-            return;
-        }
-        publish(kind, true);
-    }
-    emit writeFailed(kind);
 }
 
 void WindowsAudioLevels::setMonitoring(bool enabled) {
@@ -184,59 +154,56 @@ void WindowsAudioLevels::setMonitoring(bool enabled) {
         timer_->stop();
         return;
     }
-    if (!ensureDevices()) return;
+    if (!ensureDevice()) return;
     lastDeviceCheck_.invalidate();
     poll();
     timer_->start();
 }
 
 void WindowsAudioLevels::poll() {
-    const bool checkDefaults = !lastDeviceCheck_.isValid() || lastDeviceCheck_.elapsed() >= 1000;
-    for (auto kind : {AudioEndpoint::Microphone, AudioEndpoint::Speakers}) {
-        if (checkDefaults) devices_->refresh(kind, microphoneDeviceId_);
-        publish(kind);
+    if (!lastDeviceCheck_.isValid() || lastDeviceCheck_.elapsed() >= 1000) {
+        device_->refresh(selectedOutputId_);
+        lastDeviceCheck_.start();
     }
-    if (checkDefaults) lastDeviceCheck_.start();
+    publish();
 }
 
-void WindowsAudioLevels::publish(AudioEndpoint kind, bool force) {
-    auto& endpoint = devices_->endpoint(kind);
-    const AudioLevels levels = endpoint.read();
-    if (force || levels != endpoint.lastPublished) {
-        endpoint.lastPublished = levels;
-        emit levelsChanged(kind, levels);
+void WindowsAudioLevels::publish(bool force) {
+    const AudioLevels levels = device_->read();
+    if (force || levels != device_->lastPublished) {
+        device_->lastPublished = levels;
+        emit levelsChanged(levels);
     }
 }
 
-void WindowsAudioLevels::setVolume(AudioEndpoint kind, const QString& deviceId, int percent) {
-    if (!devices_ || deviceId.isEmpty()) return;
+void WindowsAudioLevels::setVolume(const QString& deviceId, int percent) {
+    if (!device_ || deviceId.isEmpty()) return;
     // A headset can change between displaying the slider and releasing it.
-    auto& endpoint = devices_->refresh(kind, microphoneDeviceId_);
-    if (endpoint.volume && endpoint.id == deviceId &&
-        FAILED(endpoint.volume->SetMasterVolumeLevelScalar(qBound(0, percent, 100) / 100.0f, nullptr)))
-        emit writeFailed(kind);
+    device_->refresh(selectedOutputId_);
+    if (device_->volume && device_->id == deviceId &&
+        FAILED(device_->volume->SetMasterVolumeLevelScalar(qBound(0, percent, 100) / 100.0f, nullptr)))
+        emit writeFailed();
     // Hardware can round or reject a write. Always return the actual setting.
-    publish(kind, true);
+    publish(true);
 }
 
 void WindowsAudioLevels::stepSpeakerVolume(bool increase) {
-    constexpr auto kind = AudioEndpoint::Speakers;
-    if (!devices_) {
-        emit writeFailed(kind);
+    if (!device_) {
+        emit writeFailed();
         return;
     }
-    auto& speakers = devices_->refresh(kind);
-    if (!speakers.volume || FAILED(increase ? speakers.volume->VolumeStepUp(nullptr)
-                                            : speakers.volume->VolumeStepDown(nullptr)))
-        emit writeFailed(kind);
-    publish(kind, true);
+    device_->refresh(selectedOutputId_);
+    if (!device_->volume || FAILED(increase ? device_->volume->VolumeStepUp(nullptr)
+                                            : device_->volume->VolumeStepDown(nullptr)))
+        emit writeFailed();
+    publish(true);
 }
 
-void WindowsAudioLevels::setMuted(AudioEndpoint kind, const QString& deviceId, bool muted) {
-    if (!devices_ || deviceId.isEmpty()) return;
-    auto& endpoint = devices_->refresh(kind, microphoneDeviceId_);
-    const bool applied = endpoint.id == deviceId && endpoint.volume &&
-                         SUCCEEDED(endpoint.volume->SetMute(muted ? TRUE : FALSE, nullptr));
-    publish(kind, true);
-    if (!applied || endpoint.lastPublished.muted != muted) emit writeFailed(kind);
+void WindowsAudioLevels::setMuted(const QString& deviceId, bool muted) {
+    if (!device_ || deviceId.isEmpty()) return;
+    device_->refresh(selectedOutputId_);
+    const bool applied = device_->id == deviceId && device_->volume &&
+                         SUCCEEDED(device_->volume->SetMute(muted ? TRUE : FALSE, nullptr));
+    publish(true);
+    if (!applied || device_->lastPublished.muted != muted) emit writeFailed();
 }

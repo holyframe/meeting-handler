@@ -89,10 +89,8 @@ void Settings::Load() {
         top.shortcuts[i] = key > 0 && key <= 255 ? GlobalShortcut{mods, unsigned(key)} : GlobalShortcut{};
     }
     speakerVolumeArrowKeys = ReadInt(L"SpeakerVolumeArrowKeys", speakerVolumeArrowKeys ? 1 : 0, file) != 0;
-    microphoneDeviceId = ReadString(L"MicrophoneDeviceId", L"", file);
-    microphoneDeviceName = ReadString(L"MicrophoneDeviceName", L"", file);
-    microphoneHotkeyModifiers = static_cast<unsigned>(ReadInt(L"MicrophoneHotkeyModifiers", 0, file));
-    microphoneHotkeyVirtualKey = static_cast<unsigned>(ReadInt(L"MicrophoneHotkeyVirtualKey", 0, file));
+    outputDeviceId = ReadString(L"OutputDeviceId", L"", file);
+    outputDeviceName = ReadString(L"OutputDeviceName", L"", file);
 
     transcriptPath = ReadString(L"TranscriptPath", L"", file);
     saveFolder = ReadString(L"SaveFolder", L"", file);
@@ -153,10 +151,8 @@ void Settings::Save() const {
         WriteInt((prefix + L"Modifiers").c_str(), top.shortcuts[i].modifiers, file);
     }
     WriteInt(L"SpeakerVolumeArrowKeys", speakerVolumeArrowKeys ? 1 : 0, file);
-    WriteString(L"MicrophoneDeviceId", microphoneDeviceId, file);
-    WriteString(L"MicrophoneDeviceName", microphoneDeviceName, file);
-    WriteInt(L"MicrophoneHotkeyModifiers", static_cast<int>(microphoneHotkeyModifiers), file);
-    WriteInt(L"MicrophoneHotkeyVirtualKey", static_cast<int>(microphoneHotkeyVirtualKey), file);
+    WriteString(L"OutputDeviceId", outputDeviceId, file);
+    WriteString(L"OutputDeviceName", outputDeviceName, file);
     WriteString(L"TranscriptPath", transcriptPath, file);
     WriteString(L"SaveFolder", saveFolder, file);
     WriteInt(L"PollIntervalMs", pollIntervalMs, file);

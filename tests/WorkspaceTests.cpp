@@ -29,6 +29,7 @@
 #include <QProgressBar>
 #include <QProcess>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSignalSpy>
@@ -177,17 +178,15 @@ void verifyColumnsFit(QWidget* workspace) {
     QCOMPARE(boundsIn(toolbar, captions).bottom(), captions->rect().bottom());
     verifyControlsFit(formatting, {"captionFont", "captionSize", "captionSpacing"});
     verifyControlsFit(toolbar, {"sendCaption", "pressEnter", "toggleListening", "saveCaptions", "clearCaptions",
-                                "captionPreferences", "toggleActivityLog", "microphoneMute", "microphoneVolume",
-                                "microphonePeak", "microphonePercent", "speakerMute", "speakerVolume",
-                                "speakerPeak", "speakerPercent", "microphoneDeviceName", "speakerDeviceName"});
-    for (const QString prefix : {QStringLiteral("microphone"), QStringLiteral("speaker")}) {
-        auto* name = toolbar->findChild<QLabel*>(prefix + "DeviceName");
-        auto* mute = toolbar->findChild<QToolButton*>(prefix + "Mute");
-        QVERIFY(name->parentWidget()->width() <= 180);
-        QVERIFY(boundsIn(name, toolbar).top() > boundsIn(mute, toolbar).bottom());
-    }
+                                "captionPreferences", "toggleActivityLog", "speakerMute", "speakerVolume",
+                                "speakerPeak", "speakerPercent", "speakerDeviceName"});
+    QCOMPARE(toolbar->findChildren<AudioLevelControl*>().size(), 1);
+    auto* deviceName = toolbar->findChild<QLabel*>("speakerDeviceName");
+    auto* mute = toolbar->findChild<QToolButton*>("speakerMute");
+    QVERIFY(deviceName->parentWidget()->width() <= 180);
+    QVERIFY(boundsIn(deviceName, toolbar).top() > boundsIn(mute, toolbar).bottom());
     QRect previous;
-    for (const char* name : {"microphoneMute", "microphonePercent", "sendCaption", "pressEnter",
+    for (const char* name : {"sendCaption", "pressEnter",
                              "speakerMute", "speakerPercent", "toggleListening", "saveCaptions",
                              "clearCaptions", "captionPreferences", "toggleActivityLog"}) {
         const QRect next = boundsIn(toolbar->findChild<QWidget*>(name), toolbar);
@@ -340,7 +339,23 @@ private slots:
         QCOMPARE(pingBackgrounds.last(), warningRed);
         QCOMPARE(output->palette().color(QPalette::Text), QColor("#ffe2e5"));
         QCOMPARE(starts.size(), 1);
-        QTest::keyClick(toggle, Qt::Key_Space);
+        const int originalHeight = panel->height();
+        const auto drag = [toggle](int dy) {
+            const QPoint center = toggle->rect().center();
+            QTest::mousePress(toggle, Qt::LeftButton, {}, center);
+            QTest::mouseMove(toggle, center + QPoint(0, dy));
+            QTest::mouseRelease(toggle, Qt::LeftButton, {}, center);
+        };
+        drag(-80);
+        QCOMPARE(panel->height(), originalHeight + 80);
+        drag(32);
+        const int resizedHeight = originalHeight + 48;
+        QCOMPARE(panel->height(), resizedHeight);
+        QCOMPARE(targets->height(), expandedTargetHeight - 48);
+        QCOMPARE(columns->sizes(), widths);
+        QVERIFY(toggle->isChecked() && ping->state() == QProcess::Running);
+        QCOMPARE(starts.size(), 1);
+        QTest::mouseClick(toggle, Qt::LeftButton, {}, toggle->rect().center());
         QVERIFY(panel->isHidden() && !toggle->isChecked());
         QCOMPARE(toggle->accessibleName(), "Show ping status for google.com");
         QTRY_VERIFY(targets->height() > expandedTargetHeight);
@@ -360,13 +375,15 @@ private slots:
             if (ink && !insideDot) ++dotCount;
             insideDot = ink;
         }
-        QCOMPARE(dotCount, 3);
+        QCOMPARE(dotCount, 5);
 
         columns->setSizes({240, widths.at(1), widths.at(2) - (240 - widths.first())});
         const auto widerWidths = columns->sizes();
         ping->setProgram(temp.filePath("missing-ping.exe"));
-        toggle->click();
+        QTest::mouseClick(toggle, Qt::LeftButton, {}, toggle->rect().center());
+        QVERIFY(panel->isVisible() && toggle->isChecked());
         QTRY_VERIFY(retry->isActive());
+        QCOMPARE(panel->height(), resizedHeight);
         QCOMPARE(output->toPlainText(), QStringLiteral("Ping unavailable"));
         QVERIFY(output->toolTip().contains("Could not start ping"));
         QCOMPARE(columns->sizes(), widerWidths);
@@ -375,7 +392,7 @@ private slots:
         QCOMPARE(toggle->geometry().bottom() + 1, panel->y());
         QTest::mouseClick(toggle, Qt::LeftButton, {}, QPoint(toggle->width() - 2, toggle->height() / 2));
         QVERIFY(!retry->isActive());
-        toggle->click();
+        QTest::keyClick(toggle, Qt::Key_Space);
         QTRY_VERIFY(retry->isActive());
         ping->setProgram(QCoreApplication::applicationFilePath());
         retry->setInterval(200);
@@ -387,25 +404,10 @@ private slots:
         QVERIFY(!retry->isActive());
     }
 
-    void windowsMuteIcon_data() {
-        QTest::addColumn<AudioEndpoint>("endpoint");
-        QTest::addColumn<QString>("buttonName");
-        QTest::addColumn<QString>("muteAction");
-        QTest::addColumn<QString>("unmuteAction");
-        QTest::newRow("microphone") << AudioEndpoint::Microphone << "microphoneMute"
-                                    << "Mute Windows microphone" << "Unmute Windows microphone";
-        QTest::newRow("speakers") << AudioEndpoint::Speakers << "speakerMute"
-                                  << "Mute Windows sound" << "Unmute Windows sound";
-    }
-
-    void windowsMuteIcon() {
-        QFETCH(AudioEndpoint, endpoint);
-        QFETCH(QString, buttonName);
-        QFETCH(QString, muteAction);
-        QFETCH(QString, unmuteAction);
-        AudioLevelControl control(endpoint, nullptr);
+    void windowsSpeakerMuteIcon() {
+        AudioLevelControl control(nullptr);
         app_theme::apply(UiTheme::Dark);
-        auto* button = control.findChild<QToolButton*>(buttonName);
+        auto* button = control.findChild<QToolButton*>("speakerMute");
         auto* slider = control.findChild<QSlider*>();
         QVERIFY(button && slider);
         QSignalSpy requests(&control, &AudioLevelControl::muteRequested);
@@ -414,11 +416,7 @@ private slots:
         QCOMPARE(button->cursor().shape(), Qt::ArrowCursor);
         QCOMPARE(slider->cursor().shape(), Qt::ArrowCursor);
         QCOMPARE(button->focusPolicy(), Qt::StrongFocus);
-        const auto other = endpoint == AudioEndpoint::Microphone ? AudioEndpoint::Speakers : AudioEndpoint::Microphone;
-        control.setLevels(other, {"other", 90, 0, true});
-        QVERIFY(!button->isEnabled());
-
-        control.setLevels(endpoint, {"device A", 55, 10, false});
+        control.setLevels({"device A", 55, 10, false});
         control.show();
         QVERIFY(button->isEnabled() && !button->isChecked());
         QCOMPARE(button->cursor().shape(), Qt::PointingHandCursor);
@@ -428,46 +426,44 @@ private slots:
         const QString onGlyph = button->text();
         QCOMPARE(onGlyph.size(), 1);
         QVERIFY(button->fontMetrics().inFont(onGlyph.front()));
-        QCOMPARE(button->accessibleName(), muteAction);
-        QCOMPARE(button->toolTip(), muteAction);
+        QCOMPARE(button->accessibleName(), "Mute Windows sound");
+        QCOMPARE(button->toolTip(), button->accessibleName());
         QTest::mouseClick(button, Qt::LeftButton);
         QCOMPARE(requests.size(), 1);
         const auto mute = requests.takeFirst();
-        QCOMPARE(mute.at(0).value<AudioEndpoint>(), endpoint);
-        QCOMPARE(mute.at(1).toString(), "device A");
-        QCOMPARE(mute.at(2).toBool(), true);
+        QCOMPARE(mute.at(0).toString(), "device A");
+        QCOMPARE(mute.at(1).toBool(), true);
         QVERIFY(!button->isChecked());
 
-        control.setLevels(endpoint, {"device A", 55, 0, true});
+        control.setLevels({"device A", 55, 0, true});
         QVERIFY(button->isChecked());
         QCOMPARE(buttonFill(), QColor("#a32434"));
         app_theme::apply(UiTheme::Light);
         QCOMPARE(buttonFill(), QColor("#a32434"));
         QVERIFY(button->text() != onGlyph && button->fontMetrics().inFont(button->text().front()));
-        QCOMPARE(button->accessibleName(), unmuteAction);
-        QCOMPARE(button->toolTip(), unmuteAction);
+        QCOMPARE(button->accessibleName(), "Unmute Windows sound");
+        QCOMPARE(button->toolTip(), button->accessibleName());
         QCOMPARE(slider->value(), 55);
         QVERIFY(requests.isEmpty());
         QTest::mouseClick(button, Qt::LeftButton);
         QCOMPARE(requests.size(), 1);
         const auto unmute = requests.takeFirst();
-        QCOMPARE(unmute.at(0).value<AudioEndpoint>(), endpoint);
-        QCOMPARE(unmute.at(1).toString(), "device A");
-        QCOMPARE(unmute.at(2).toBool(), false);
+        QCOMPARE(unmute.at(0).toString(), "device A");
+        QCOMPARE(unmute.at(1).toBool(), false);
         QVERIFY(button->isChecked());
-        control.setLevels(endpoint, {"device A", 55, 4, false});
+        control.setLevels({"device A", 55, 4, false});
         QCOMPARE(buttonFill(), control.palette().button().color());
         QCOMPARE(button->text(), onGlyph);
         QTest::keyClick(button, Qt::Key_Space);
         QCOMPARE(requests.size(), 1);
-        QCOMPARE(requests.takeFirst().at(2).toBool(), true);
+        QCOMPARE(requests.takeFirst().at(1).toBool(), true);
 
         QTest::mousePress(button, Qt::LeftButton);
         QVERIFY(button->isDown());
-        control.setLevels(endpoint, {"device B", 32, 4, false});
+        control.setLevels({"device B", 32, 4, false});
         QTest::mouseRelease(button, Qt::LeftButton);
         QVERIFY(requests.isEmpty());
-        control.setLevels(endpoint, {"device B", 32, 0, std::nullopt});
+        control.setLevels({"device B", 32, 0, std::nullopt});
         QVERIFY(!button->isEnabled() && slider->isEnabled());
         QCOMPARE(button->cursor().shape(), Qt::ArrowCursor);
         QCOMPARE(slider->cursor().shape(), Qt::PointingHandCursor);
@@ -478,65 +474,89 @@ private slots:
         QVERIFY(requests.isEmpty());
     }
 
-    void microphoneWorkerBindsTheSelectedRecordingDevice() {
+    void playbackWorkerRejectsWritesForAStaleDevice() {
         WindowsAudioLevels audio;
-        QSignalSpy inventory(&audio, &WindowsAudioLevels::microphonesListed);
         QSignalSpy levels(&audio, &WindowsAudioLevels::levelsChanged);
         QSignalSpy failures(&audio, &WindowsAudioLevels::writeFailed);
-        audio.listMicrophones();
-        QCOMPARE(inventory.size(), 1);
         audio.setMonitoring(true);
-        const auto devices = inventory.takeFirst().first().value<QList<MicrophoneDevice>>();
-        for (const auto& device : devices) {
-            QVERIFY(!device.id.isEmpty() && !device.name.isEmpty());
-            audio.selectMicrophone(device.id);
-            QCOMPARE(levels.last().first().value<AudioEndpoint>(), AudioEndpoint::Microphone);
-            QCOMPARE(levels.last().last().value<AudioLevels>().deviceId, device.id);
-        }
-        audio.selectMicrophone("missing-test-microphone");
-        const auto unavailable = levels.last().last().value<AudioLevels>();
-        QVERIFY(unavailable.deviceId.isEmpty() && !unavailable.muted.has_value());
-        audio.setMonitoring(false);
-        audio.toggleMicrophoneMute();
+        levels.clear();
+        const QString missingId = "unavailable-test-output";
+        audio.setVolume(missingId, 40);
+        QCOMPARE(levels.size(), 1);
+        QVERIFY(levels.takeFirst().first().value<AudioLevels>().deviceId != missingId);
+        audio.setMuted(missingId, true);
         QCOMPARE(failures.size(), 1);
-        QCOMPARE(failures.first().first().value<AudioEndpoint>(), AudioEndpoint::Microphone);
+        QCOMPARE(levels.size(), 1);
+        audio.setMonitoring(false);
     }
 
-    void globalMicrophoneShortcutCanBeEditedAndCleared() {
+    void playbackSelectionFollowsTheChosenOutput() {
+        WindowsAudioLevels audio;
+        QSignalSpy inventory(&audio, &WindowsAudioLevels::outputDevicesListed);
+        QSignalSpy levels(&audio, &WindowsAudioLevels::levelsChanged);
+        audio.listOutputDevices();
+        QCOMPARE(inventory.size(), 1);
+        const auto outputs = inventory.takeFirst().first().value<QList<SoundOutputDevice>>();
+        audio.setMonitoring(true);
+        audio.selectOutputDevice({});
+        const QString defaultId = levels.last().first().value<AudioLevels>().deviceId;
+        for (const auto& output : outputs) {
+            QVERIFY(!output.id.isEmpty() && !output.name.isEmpty());
+            audio.selectOutputDevice(output.id);
+            QCOMPARE(levels.last().first().value<AudioLevels>().deviceId, output.id);
+        }
+        audio.selectOutputDevice("offline-test-output");
+        const auto offline = levels.last().first().value<AudioLevels>();
+        QVERIFY(offline.deviceId.isEmpty());
+        QVERIFY(!offline.volumePercent && !offline.peakPercent && !offline.muted.has_value());
+        audio.selectOutputDevice({});
+        QCOMPARE(levels.last().first().value<AudioLevels>().deviceId, defaultId);
+        audio.setMonitoring(false);
+    }
+
+    void globalShortcutsIgnoreTheLegacyMicrophoneChord() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         constexpr unsigned mods = MOD_ALT | MOD_CONTROL | MOD_SHIFT;
         const auto qtMods = Qt::AltModifier | Qt::ControlModifier | Qt::ShiftModifier;
+        constexpr auto pin = size_t(WindowAction::Pin);
         Settings settings;
         settings.captionSource = CaptionSourcePreference::ChromeLiveCaption;
         settings.transcriptPath = temp.filePath("capture.txt").toStdWString();
         settings.hotkeyModifiers = mods;
         settings.hotkeyVirtualKey = VK_F21;
-        settings.microphoneHotkeyModifiers = mods;
-        settings.microphoneHotkeyVirtualKey = VK_F22;
-        settings.microphoneDeviceId = L"missing-test-microphone";
+        settings.windowsTop.shortcuts[pin] = {mods, VK_F20};
+        settings.Save();
+        const auto ini = Settings::FilePath();
+        const auto cleanLegacyKeys = qScopeGuard([&] {
+            ::WritePrivateProfileStringW(L"LiveCaptionView", L"MicrophoneHotkeyModifiers", nullptr, ini.c_str());
+            ::WritePrivateProfileStringW(L"LiveCaptionView", L"MicrophoneHotkeyVirtualKey", nullptr, ini.c_str());
+            ::WritePrivateProfileStringW(L"LiveCaptionView", L"MicrophoneDeviceId", nullptr, ini.c_str());
+        });
+        QVERIFY(::WritePrivateProfileStringW(L"LiveCaptionView", L"MicrophoneHotkeyModifiers",
+                                             std::to_wstring(mods).c_str(), ini.c_str()));
+        QVERIFY(::WritePrivateProfileStringW(L"LiveCaptionView", L"MicrophoneHotkeyVirtualKey",
+                                             std::to_wstring(VK_F22).c_str(), ini.c_str()));
+        QVERIFY(::WritePrivateProfileStringW(L"LiveCaptionView", L"MicrophoneDeviceId", L"old-input", ini.c_str()));
+        Settings loaded;
+        loaded.Load();
+        QVERIFY(loaded.outputDeviceId.empty());
         QWidget owner, sidebar(&owner), otherApp;
         const auto otherFrame = reinterpret_cast<HWND>(otherApp.winId());
-        QVERIFY(::RegisterHotKey(otherFrame, 1, mods | MOD_NOREPEAT, VK_F23));
         CaptionPane pane(&sidebar, &owner);
-        QSignalSpy selections(&pane, &CaptionPane::microphoneDeviceSelected);
-        QVERIFY(pane.initialize(settings));
-        QCOMPARE(selections.size(), 1);
-        QCOMPARE(selections.takeFirst().first().toString(), "missing-test-microphone");
-        // Observe the global command without writing to the computer's microphone.
-        QVERIFY(disconnect(&pane, &CaptionPane::microphoneMuteToggleRequested, nullptr, nullptr));
-        QSignalSpy toggles(&pane, &CaptionPane::microphoneMuteToggleRequested);
-        const auto frame = reinterpret_cast<HWND>(owner.winId());
-        QVERIFY(::PostMessageW(frame, WM_HOTKEY, HOTKEY_MICROPHONE_MUTE, MAKELPARAM(mods, VK_F22)));
-        QTRY_COMPARE(toggles.size(), 1);
+        QVERIFY(pane.initialize(loaded));
+        // Another app can claim the old microphone shortcut immediately after startup.
+        QVERIFY(::RegisterHotKey(otherFrame, 1, mods | MOD_NOREPEAT, VK_F22));
+        QVERIFY(::RegisterHotKey(otherFrame, 2, mods | MOD_NOREPEAT, VK_F23));
         auto* preferences = pane.findChild<QToolButton*>("captionPreferences");
         QVERIFY(preferences);
         bool duplicateRejected = false, reservedRejected = false;
         QTimer::singleShot(0, &pane, [&] {
             auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-            auto* edit = dialog->findChild<QLineEdit*>("microphoneHotkey");
+            auto* edit = dialog->findChild<QLineEdit*>("windowPinHotkey");
             auto* ok = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
             auto* error = dialog->findChild<QLabel*>("shortcutError");
+            dialog->findChild<QTabWidget*>()->setCurrentWidget(edit->parentWidget());
             QTest::keyClick(edit, Qt::Key_F21, qtMods);
             ok->click();
             duplicateRejected = dialog->isVisible() && error->text().contains("different shortcuts");
@@ -547,94 +567,72 @@ private slots:
         });
         preferences->click();
         QVERIFY(duplicateRejected && reservedRejected);
-        QVERIFY(!::RegisterHotKey(otherFrame, 2, mods | MOD_NOREPEAT, VK_F22));
-        QVERIFY(::PostMessageW(frame, WM_HOTKEY, HOTKEY_MICROPHONE_MUTE, MAKELPARAM(mods, VK_F22)));
-        QTRY_COMPARE(toggles.size(), 2);
+        QVERIFY(!::RegisterHotKey(otherFrame, 3, mods | MOD_NOREPEAT, VK_F20));
 
         QTimer::singleShot(0, &pane, [&] {
             auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-            dialog->findChild<QComboBox*>("microphoneDevice")->setCurrentIndex(0);
-            dialog->findChild<QPushButton*>("microphoneHotkeyClear")->click();
+            dialog->findChild<QPushButton*>("windowPinHotkeyClear")->click();
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });
         preferences->click();
-        QCOMPARE(selections.size(), 1);
-        QVERIFY(selections.takeFirst().first().toString().isEmpty());
-        QVERIFY(::RegisterHotKey(otherFrame, 2, mods | MOD_NOREPEAT, VK_F22));
-        ::UnregisterHotKey(otherFrame, 1);
-        ::UnregisterHotKey(otherFrame, 2);
+        QVERIFY(::RegisterHotKey(otherFrame, 3, mods | MOD_NOREPEAT, VK_F20));
+        for (int id : {1, 2, 3}) ::UnregisterHotKey(otherFrame, id);
         Settings saved;
         saved.Load();
-        QVERIFY(saved.microphoneDeviceId.empty());
-        QCOMPARE(saved.microphoneHotkeyVirtualKey, 0U);
+        QCOMPARE(saved.windowsTop.shortcuts[pin].key, 0U);
         QCOMPARE(saved.hotkeyVirtualKey, unsigned(VK_F21));
     }
 
-    void audioControlsFollowWindowsWithoutWritingOnRefresh() {
-        QWidget owner;
-        AudioLevelControl mic(AudioEndpoint::Microphone, &owner);
-        AudioLevelControl speakers(AudioEndpoint::Speakers, &owner);
-        auto* input = mic.findChild<QSlider*>("microphoneVolume");
-        auto* output = speakers.findChild<QSlider*>("speakerVolume");
-        auto* meter = mic.findChild<QProgressBar*>("microphonePeak");
-        auto* percent = mic.findChild<QLabel*>("microphonePercent");
-        QVERIFY(input && output && meter && percent);
-        QSignalSpy inputWrites(&mic, &AudioLevelControl::volumeRequested);
-        QSignalSpy outputWrites(&speakers, &AudioLevelControl::volumeRequested);
-        QVERIFY(!input->isEnabled() && !output->isEnabled());
+    void speakerControlFollowsWindowsWithoutWritingOnRefresh() {
+        AudioLevelControl speakers(nullptr);
+        auto* slider = speakers.findChild<QSlider*>("speakerVolume");
+        auto* meter = speakers.findChild<QProgressBar*>("speakerPeak");
+        auto* percent = speakers.findChild<QLabel*>("speakerPercent");
+        auto* name = speakers.findChild<QLabel*>("speakerDeviceName");
+        QVERIFY(slider && meter && percent && name);
+        QSignalSpy writes(&speakers, &AudioLevelControl::volumeRequested);
+        QVERIFY(!slider->isEnabled());
         QCOMPARE(percent->text(), QStringLiteral("—"));
-        const auto update = [&](AudioEndpoint kind, const AudioLevels& levels) {
-            mic.setLevels(kind, levels);
-            speakers.setLevels(kind, levels);
-        };
-        auto* micName = mic.findChild<QLabel*>("microphoneDeviceName");
-        auto* speakerName = speakers.findChild<QLabel*>("speakerDeviceName");
-        QVERIFY(micName && speakerName);
-        update(AudioEndpoint::Microphone, {"mic A", 63, 24, false, "Desk mic"});
-        update(AudioEndpoint::Speakers, {"output A", 31, 0, true, "Headset"});
-        QCOMPARE(micName->text(), "Desk mic");
-        QCOMPARE(speakerName->text(), "Headset");
-        QVERIFY(input->isEnabled() && output->isEnabled());
-        QCOMPARE(input->value(), 63);
-        QCOMPARE(output->value(), 31);
+
+        speakers.setLevels({"output A", 31, 24, false, "Headset"});
+        QCOMPARE(name->text(), "Headset");
+        QVERIFY(slider->isEnabled());
+        QCOMPARE(slider->value(), 31);
         QCOMPARE(meter->value(), 24);
-        QVERIFY(inputWrites.isEmpty() && outputWrites.isEmpty());
+        QVERIFY(writes.isEmpty());
 
-        QTest::keyClick(input, Qt::Key_Right);
-        QCOMPARE(inputWrites.count(), 1);
-        const auto write = inputWrites.takeFirst();
-        QCOMPARE(write.at(0).value<AudioEndpoint>(), AudioEndpoint::Microphone);
-        QCOMPARE(write.at(1).toString(), "mic A");
-        QCOMPARE(write.at(2).toInt(), 64);
-        update(AudioEndpoint::Microphone, {"mic A", 64, 79, false, "Conference room USB microphone with a long device name"});
-        QVERIFY(micName->text().endsWith(QChar(0x2026)));
-        QCOMPARE(micName->toolTip(), "Conference room USB microphone with a long device name");
-        QCOMPARE(percent->text(), "64%");
+        QTest::keyClick(slider, Qt::Key_Right);
+        QCOMPARE(writes.size(), 1);
+        const auto step = writes.takeFirst();
+        QCOMPARE(step.at(0).toString(), "output A");
+        QCOMPARE(step.at(1).toInt(), 32);
+        const QString longName = "Conference room USB speakers with a long device name";
+        speakers.setLevels({"output A", 32, 79, false, longName});
+        QVERIFY(name->text().endsWith(QChar(0x2026)));
+        QCOMPARE(name->toolTip(), longName);
+        QCOMPARE(percent->text(), "32%");
         QCOMPARE(meter->value(), 79);
-        QVERIFY(inputWrites.isEmpty() && outputWrites.isEmpty());
+        QVERIFY(writes.isEmpty());
 
-        output->setSliderDown(true);
-        output->setSliderPosition(37);
-        output->setSliderDown(false);
-        QCOMPARE(outputWrites.count(), 1);
-        const auto outputWrite = outputWrites.takeFirst();
-        QCOMPARE(outputWrite.at(0).value<AudioEndpoint>(), AudioEndpoint::Speakers);
-        QCOMPARE(outputWrite.at(1).toString(), "output A");
-        QCOMPARE(outputWrite.at(2).toInt(), 37);
-        input->setSliderDown(true);
-        input->setSliderPosition(89);
-        update(AudioEndpoint::Microphone, {"mic B", 18, std::nullopt, false, "Laptop mic"});
-        QCOMPARE(micName->text(), "Laptop mic");
-        input->setSliderDown(false);
-        QCOMPARE(input->value(), 18);
+        slider->setSliderDown(true);
+        slider->setSliderPosition(37);
+        slider->setSliderDown(false);
+        QCOMPARE(writes.size(), 1);
+        const auto drag = writes.takeFirst();
+        QCOMPARE(drag.at(0).toString(), "output A");
+        QCOMPARE(drag.at(1).toInt(), 37);
+        slider->setSliderDown(true);
+        slider->setSliderPosition(89);
+        speakers.setLevels({"output B", 18, std::nullopt, false, "Laptop speakers"});
+        QCOMPARE(name->text(), "Laptop speakers");
+        slider->setSliderDown(false);
+        QCOMPARE(slider->value(), 18);
         QVERIFY(!meter->isEnabled());
-        QVERIFY(inputWrites.isEmpty());
-        update(AudioEndpoint::Microphone, {});
-        QCOMPARE(micName->accessibleName(), "Device unavailable");
-        QCOMPARE(speakerName->text(), "Headset");
-        QVERIFY(!input->isEnabled() && output->isEnabled());
+        speakers.setLevels({});
+        QCOMPARE(name->accessibleName(), "Device unavailable");
+        QVERIFY(!slider->isEnabled());
         QCOMPARE(percent->text(), QStringLiteral("—"));
-        QVERIFY(inputWrites.isEmpty() && outputWrites.isEmpty());
+        QVERIFY(writes.isEmpty());
     }
 
     void speakerVolumeArrowsRespectFocusAndSettings() {
@@ -652,9 +650,9 @@ private slots:
         auto* meetings = window.findChild<QPushButton*>("collapseMeetingsButton");
         auto* view = window.findChild<CaptionView*>();
         auto* spacing = window.findChild<QComboBox*>("captionSpacing");
-        auto* mic = window.findChild<QSlider*>("microphoneVolume");
+        auto* speaker = window.findChild<QSlider*>("speakerVolume");
         auto* preferences = window.findChild<QToolButton*>("captionPreferences");
-        QVERIFY(window.captionsReady() && captions && picker && meetings && view && spacing && mic && preferences);
+        QVERIFY(window.captionsReady() && captions && picker && meetings && view && spacing && speaker && preferences);
         // Record the command without changing the machine's actual speaker volume.
         QVERIFY(disconnect(captions, &CaptionPane::speakerVolumeStepRequested, nullptr, nullptr));
         connect(captions, &CaptionPane::speakerVolumeStepRequested, &window,
@@ -676,12 +674,12 @@ private slots:
         QTest::keyClick(spacing, Qt::Key_Down);
         QCOMPARE(spacing->currentIndex(), previousSpacing + 1);
         {
-            const QSignalBlocker blockMicWrites(mic);
-            mic->setEnabled(true);
-            mic->setValue(40);
-            mic->setFocus();
-            QTest::keyClick(mic, Qt::Key_Up);
-            QCOMPARE(mic->value(), 40 + mic->singleStep());
+            const QSignalBlocker blockVolumeWrites(speaker);
+            speaker->setEnabled(true);
+            speaker->setValue(40);
+            speaker->setFocus();
+            QTest::keyClick(speaker, Qt::Key_Up);
+            QCOMPARE(speaker->value(), 40 + speaker->singleStep());
         }
         QMenu menu(&window);
         auto* first = menu.addAction("First");
@@ -822,6 +820,68 @@ private slots:
         QCOMPARE(windowChecks, checksBeforeChrome);
     }
 
+    void outputPickerRemembersDisconnectedAndRenamedDevices() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Settings settings;
+        settings.captionSource = CaptionSourcePreference::ChromeLiveCaption;
+        settings.transcriptPath = temp.filePath("capture.txt").toStdWString();
+        settings.hotkeyVirtualKey = 0;
+        WindowsAudioLevels audio;
+        QWidget owner;
+        QTimer::singleShot(0, &owner, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([&] { dialog->accept(); });
+            auto* output = dialog->findChild<QComboBox*>("soundOutputDevice");
+            QVERIFY(output);
+            const SoundOutputDevice speakers{"usb-a", "USB audio"};
+            const SoundOutputDevice headphones{"usb-b", "USB audio"};
+            emit audio.outputDevicesListed({speakers, headphones});
+            QCOMPARE(output->count(), 3);
+            output->setCurrentIndex(2);
+            emit audio.outputDevicesListed({speakers});
+            QCOMPARE(output->currentText(), "USB audio (unavailable)");
+            QCOMPARE(output->currentData().value<SoundOutputDevice>().id, headphones.id);
+            emit audio.outputDevicesListed({{headphones.id, "Desk headphones"}, speakers});
+            QCOMPARE(output->currentText(), "Desk headphones");
+            QCOMPARE(output->currentData().value<SoundOutputDevice>().id, headphones.id);
+        });
+        QVERIFY(ShowSettingsDialog(&owner, settings, audio));
+        settings.Save();
+        Settings saved;
+        saved.Load();
+        QCOMPARE(saved.outputDeviceId, L"usb-b");
+        QCOMPARE(saved.outputDeviceName, L"Desk headphones");
+
+        QWidget sidebar(&owner);
+        CaptionPane pane(&sidebar, &owner);
+        QSignalSpy selections(&pane, &CaptionPane::outputDeviceSelected);
+        QVERIFY(pane.initialize(saved));
+        QCOMPARE(selections.size(), 1);
+        QCOMPARE(selections.takeFirst().first().toString(), "usb-b");
+        auto* preferences = pane.findChild<QToolButton*>("captionPreferences");
+        QVERIFY(preferences);
+        for (bool accept : {false, true}) {
+            QTimer::singleShot(0, &pane, [accept] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto close = qScopeGuard([&] { dialog->done(accept ? QDialog::Accepted : QDialog::Rejected); });
+                auto* output = dialog->findChild<QComboBox*>("soundOutputDevice");
+                QVERIFY(output);
+                QCOMPARE(output->currentText(), "Desk headphones (unavailable)");
+                output->setCurrentIndex(0);
+                QCOMPARE(output->currentText(), "Windows default");
+            });
+            preferences->click();
+            saved.Load();
+            QCOMPARE(selections.size(), accept ? 1 : 0);
+            QCOMPARE(saved.outputDeviceId, accept ? L"" : L"usb-b");
+            QCOMPARE(saved.outputDeviceName, accept ? L"" : L"Desk headphones");
+        }
+        QVERIFY(selections.first().first().toString().isEmpty());
+    }
+
     void captionDialogSettingsAndSave() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -829,8 +889,8 @@ private slots:
         settings.transcriptPath = temp.filePath("capture.txt").toStdWString();
         settings.saveFolder = temp.path().toStdWString();
         settings.hotkeyVirtualKey = 0;
-        QWidget owner;
         WindowsAudioLevels audio;
+        QWidget owner;
         bool fieldsFound = false;
         const auto editSettings = [&](bool accept) {
             QTimer::singleShot(0, &owner, [&, accept] {
@@ -839,20 +899,20 @@ private slots:
                 auto* source = dialog->findChild<QComboBox*>("captionSource");
                 auto* theme = dialog->findChild<QComboBox*>("captionTheme");
                 auto* hotkey = dialog->findChild<QLineEdit*>("sendHotkey");
-                auto* microphone = dialog->findChild<QComboBox*>("microphoneDevice");
-                auto* mute = dialog->findChild<QLineEdit*>("microphoneHotkey");
                 auto* arrows = dialog->findChild<QCheckBox*>("speakerVolumeArrowKeys");
+                auto* output = dialog->findChild<QComboBox*>("soundOutputDevice");
                 auto* pin = dialog->findChild<QLineEdit*>("windowPinHotkey");
                 auto* border = dialog->findChild<QSlider*>("windowBorderWidth");
                 auto* opacity = dialog->findChild<QSlider*>("windowOpacityPercent");
                 auto* hover = dialog->findChild<QCheckBox*>("windowOpaqueOnHover");
                 auto* controlPreview = dialog->findChild<QCheckBox*>("interactivePreview");
                 auto* tabs = dialog->findChild<QTabWidget*>();
-                fieldsFound = source && theme && hotkey && arrows && arrows->isChecked() && microphone && mute &&
-                              microphone->currentText() == "Windows default" && mute->text() == "None" &&
+                fieldsFound = source && theme && hotkey && arrows && arrows->isChecked() && output &&
+                              output->currentText() == "Windows default" &&
+                              !dialog->findChild<QWidget*>("microphoneDevice") && !dialog->findChild<QWidget*>("microphoneHotkey") &&
                               pin && border && opacity && hover && controlPreview &&
                               tabs && tabs->count() == 4 && tabs->currentIndex() == 0 &&
-                              tabs->tabText(0) == "General" && tabs->widget(0)->isAncestorOf(source) &&
+                              tabs->tabText(0) == "General" && tabs->widget(0)->isAncestorOf(source) && tabs->widget(0)->isAncestorOf(output) &&
                               tabs->tabText(1) == "Always on Top" && tabs->widget(1)->isAncestorOf(pin) &&
                               tabs->tabText(2) == "PiP && Crop" && tabs->widget(2)->isAncestorOf(controlPreview) &&
                               tabs->tabText(3) == "Opacity" && tabs->widget(3)->isAncestorOf(opacity);
@@ -867,7 +927,6 @@ private slots:
                                   qApp->palette().window().color() == appBackground;
                     arrows->setChecked(false);
                     QTest::keyClick(hotkey, Qt::Key_F8, Qt::ControlModifier | Qt::AltModifier);
-                    QTest::keyClick(mute, Qt::Key_F9, Qt::ControlModifier | Qt::ShiftModifier);
                     tabs->setCurrentIndex(1);
                     QTest::keyClick(pin, Qt::Key_F11, Qt::AltModifier | Qt::ShiftModifier);
                     border->setValue(307);
@@ -876,13 +935,6 @@ private slots:
                     tabs->setCurrentIndex(3);
                     opacity->setValue(53);
                     hover->setChecked(true);
-                    tabs->setCurrentIndex(0);
-                    emit audio.microphonesListed({{"usb-a", "USB headset"}, {"usb-b", "USB headset"}});
-                    microphone->setCurrentIndex(2);
-                    emit audio.microphonesListed({{"usb-a", "USB headset"}});
-                    fieldsFound = fieldsFound && microphone->currentText() == "USB headset (unavailable)";
-                    emit audio.microphonesListed({{"usb-b", "Desk headset"}, {"usb-a", "USB headset"}});
-                    fieldsFound = fieldsFound && microphone->currentText() == "Desk headset";
                 }
                 if (accept) dialog->accept();
                 else dialog->reject();
@@ -893,21 +945,15 @@ private slots:
         QVERIFY(fieldsFound);
         QCOMPARE(settings.theme, UiTheme::Dark);
         QCOMPARE(settings.hotkeyVirtualKey, 0U);
-        QCOMPARE(settings.microphoneHotkeyVirtualKey, 0U);
         QCOMPARE(settings.windowsTop.borderWidth, WindowsTopSettings::defaultBorderWidth);
         QCOMPARE(settings.windowsTop.shortcuts[size_t(WindowAction::Pin)].key, 0U);
         QVERIFY(!settings.windowsTop.opaqueOnHover && settings.windowsTop.interactivePreview);
-        QVERIFY(settings.microphoneDeviceId.empty());
         QVERIFY(settings.speakerVolumeArrowKeys);
         QVERIFY(editSettings(true));
         QVERIFY(fieldsFound);
         settings.Save();
         Settings savedSettings;
         savedSettings.Load();
-        QCOMPARE(savedSettings.microphoneDeviceId, std::wstring(L"usb-b"));
-        QCOMPARE(savedSettings.microphoneDeviceName, std::wstring(L"Desk headset"));
-        QCOMPARE(savedSettings.microphoneHotkeyVirtualKey, unsigned(VK_F9));
-        QCOMPARE(savedSettings.microphoneHotkeyModifiers, unsigned(MOD_CONTROL | MOD_SHIFT));
         QCOMPARE(savedSettings.windowsTop.shortcuts[size_t(WindowAction::Pin)].key, unsigned(VK_F11));
         QCOMPARE(savedSettings.windowsTop.shortcuts[size_t(WindowAction::Pin)].modifiers, unsigned(MOD_ALT | MOD_SHIFT));
         QCOMPARE(savedSettings.windowsTop.borderWidth, 307);

@@ -10,15 +10,12 @@
 
 class QTimer;
 
-enum class AudioEndpoint { Microphone, Speakers };
-Q_DECLARE_METATYPE(AudioEndpoint)
-
-struct MicrophoneDevice {
+struct SoundOutputDevice {
     QString id;
     QString name;
-    bool operator==(const MicrophoneDevice&) const = default;
+    bool operator==(const SoundOutputDevice&) const = default;
 };
-Q_DECLARE_METATYPE(MicrophoneDevice)
+Q_DECLARE_METATYPE(SoundOutputDevice)
 
 struct AudioLevels {
     QString deviceId;
@@ -30,33 +27,32 @@ struct AudioLevels {
 };
 Q_DECLARE_METATYPE(AudioLevels)
 
-// Lives on the audio thread. Only user requests write to Windows.
+// Monitors the selected Windows playback device on the audio thread.
 class WindowsAudioLevels final : public QObject {
     Q_OBJECT
 public:
     WindowsAudioLevels();
     ~WindowsAudioLevels() override;
+    void listOutputDevices();
+    void selectOutputDevice(const QString& deviceId);
     void setMonitoring(bool enabled);
-    void listMicrophones();
-    void selectMicrophone(const QString& deviceId);
-    void toggleMicrophoneMute();
-    void setVolume(AudioEndpoint endpoint, const QString& deviceId, int percent);
+    void setVolume(const QString& deviceId, int percent);
     void stepSpeakerVolume(bool increase);
-    void setMuted(AudioEndpoint endpoint, const QString& deviceId, bool muted);
+    void setMuted(const QString& deviceId, bool muted);
 
 signals:
-    void microphonesListed(const QList<MicrophoneDevice>& microphones);
-    void levelsChanged(AudioEndpoint endpoint, const AudioLevels& levels);
-    void writeFailed(AudioEndpoint endpoint);
+    void outputDevicesListed(const QList<SoundOutputDevice>& devices);
+    void levelsChanged(const AudioLevels& levels);
+    void writeFailed();
 
 private:
-    struct Devices;
-    bool ensureDevices();
+    struct PlaybackDevice;
+    bool ensureDevice();
     void poll();
-    void publish(AudioEndpoint endpoint, bool force = false);
+    void publish(bool force = false);
 
-    std::unique_ptr<Devices> devices_;
-    QString microphoneDeviceId_;
+    std::unique_ptr<PlaybackDevice> device_;
+    QString selectedOutputId_;
     bool initializedCom_ = false;
     QTimer* timer_;
     QElapsedTimer lastDeviceCheck_;

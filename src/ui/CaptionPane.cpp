@@ -44,7 +44,8 @@
 namespace {
 class PingDividerButton final : public QToolButton {
 public:
-    explicit PingDividerButton(QWidget* parent) : QToolButton(parent) {
+    PingDividerButton(QVBoxLayout* sidebar, QWidget* targets, PingStatusPanel* panel)
+        : QToolButton(sidebar->parentWidget()), sidebar_(sidebar), targets_(targets), panel_(panel) {
         setObjectName("showPingStatus");
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setFixedHeight(app_theme::splitterThickness);
@@ -53,6 +54,50 @@ public:
     }
 
 protected:
+    void enterEvent(QEnterEvent* event) override {
+        setCursor(isChecked() ? Qt::SplitVCursor : Qt::PointingHandCursor);
+        QToolButton::enterEvent(event);
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            pressY_ = event->globalPosition().y();
+            initialHeight_ = panel_->height();
+            dragging_ = false;
+        }
+        QToolButton::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (isChecked() && (event->buttons() & Qt::LeftButton)) {
+            const int delta = qRound(pressY_ - event->globalPosition().y());
+            if (dragging_ || qAbs(delta) >= QApplication::startDragDistance()) {
+                dragging_ = true;
+                const int total = targets_->height() + panel_->height();
+                const int minimum = panel_->minimumSizeHint().height();
+                const int maximum = qMax(minimum, total - targets_->minimumSizeHint().height());
+                const int height = qBound(minimum, initialHeight_ + delta, maximum);
+                panel_->setMaximumHeight(QWIDGETSIZE_MAX);
+                sidebar_->setStretchFactor(panel_, height);
+                sidebar_->setStretchFactor(targets_, total - height);
+                sidebar_->activate();
+                event->accept();
+                return;
+            }
+        }
+        QToolButton::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && dragging_) {
+            dragging_ = false;
+            setDown(false);
+            event->accept();
+            return;
+        }
+        QToolButton::mouseReleaseEvent(event);
+    }
+
     void paintEvent(QPaintEvent* event) override {
         QToolButton::paintEvent(event);
         QPainter painter(this);
@@ -60,9 +105,16 @@ protected:
         painter.setPen(Qt::NoPen);
         painter.setBrush(palette().buttonText());
         const QPointF center = QRectF(rect()).center();
-        for (int offset : {-5, 0, 5})
+        for (int offset : {-10, -5, 0, 5, 10})
             painter.drawEllipse(center + QPointF(offset, 0), 1.2, 1.2);
     }
+private:
+    QVBoxLayout* sidebar_;
+    QWidget* targets_;
+    PingStatusPanel* panel_;
+    qreal pressY_ = 0;
+    int initialHeight_ = 0;
+    bool dragging_ = false;
 };
 
 CaptionSourceChoice ToSourceChoice(CaptionSourcePreference source) {
@@ -163,15 +215,16 @@ void CaptionPane::createControls() {
     m_targets = new CaptionTargetList(m_webInputPicker);
     targetScroll->setWidget(m_targets);
     sideLayout->addWidget(targetScroll, 3);
-    auto* pingToggle = new PingDividerButton(sidebar);
-    sideLayout->addWidget(pingToggle);
     auto* pingPanel = new PingStatusPanel(sidebar);
+    auto* pingToggle = new PingDividerButton(sideLayout, targetScroll, pingPanel);
+    sideLayout->addWidget(pingToggle);
     sideLayout->addWidget(pingPanel, 1);
     const auto setPingExpanded = [pingToggle, pingPanel](bool expanded) {
         pingPanel->setVisible(expanded);
         const auto action = expanded ? tr("Hide ping status for google.com") : tr("Show ping status for google.com");
         pingToggle->setAccessibleName(action);
-        pingToggle->setToolTip(action);
+        pingToggle->setCursor(expanded ? Qt::SplitVCursor : Qt::PointingHandCursor);
+        pingToggle->setToolTip(expanded ? tr("Drag up or down to resize. Click to hide ping status.") : action);
     };
     connect(pingToggle, &QToolButton::toggled, pingPanel, setPingExpanded);
     pingToggle->setChecked(true);
@@ -198,8 +251,6 @@ void CaptionPane::createControls() {
     auto* sending = new QHBoxLayout;
     sending->setSpacing(6);
     m_toolbarGroups->addLayout(sending);
-    auto* microphone = new AudioLevelControl(AudioEndpoint::Microphone, toolbar);
-    sending->addWidget(microphone, 1);
     auto* send = new QPushButton(tr("Send"), toolbar);
     send->setObjectName("sendCaption");
     send->setFixedSize(92, 23);
@@ -211,7 +262,7 @@ void CaptionPane::createControls() {
     auto* playback = new QHBoxLayout;
     playback->setSpacing(6);
     m_toolbarGroups->addLayout(playback);
-    auto* speakers = new AudioLevelControl(AudioEndpoint::Speakers, toolbar);
+    auto* speakers = new AudioLevelControl(toolbar);
     playback->addWidget(speakers, 1);
     m_listenButton = iconButton(toolbar, "toggleListening", tr("Stop caption listening"), 0xE71A);
     auto* save = iconButton(toolbar, "saveCaptions", tr("Save captions"), 0xE74E);
@@ -221,7 +272,7 @@ void CaptionPane::createControls() {
     m_logButton->setCheckable(true);
     for (auto* button : {m_listenButton, save, clear, settings, m_logButton})
         playback->addWidget(button, 0, Qt::AlignTop);
-    connectAudioControls(microphone, speakers);
+    connectSpeakerControl(speakers);
     const auto margins = bottom->contentsMargins();
     const int toolbarMinWidth = qMax(sending->minimumSize().width(), playback->minimumSize().width())
                                 + margins.left() + margins.right();
@@ -293,13 +344,12 @@ QWidget* CaptionPane::createFormattingBar() {
     return bar;
 }
 
-void CaptionPane::connectAudioControls(AudioLevelControl* microphone, AudioLevelControl* speakers) {
+void CaptionPane::connectSpeakerControl(AudioLevelControl* speakers) {
     m_audio = new WindowsAudioLevels;
     m_audio->moveToThread(&m_audioThread);
     connect(&m_audioThread, &QThread::finished, m_audio, &QObject::deleteLater);
     connect(this, &CaptionPane::audioMonitoringChanged, m_audio, &WindowsAudioLevels::setMonitoring);
-    connect(this, &CaptionPane::microphoneDeviceSelected, m_audio, &WindowsAudioLevels::selectMicrophone);
-    connect(this, &CaptionPane::microphoneMuteToggleRequested, m_audio, &WindowsAudioLevels::toggleMicrophoneMute);
+    connect(this, &CaptionPane::outputDeviceSelected, m_audio, &WindowsAudioLevels::selectOutputDevice);
     connect(this, &CaptionPane::speakerVolumeStepRequested, m_audio, &WindowsAudioLevels::stepSpeakerVolume);
     const auto volumeShortcut = [this](Qt::Key key) {
         return new QShortcut(QKeySequence(key), this, [this, key] {
@@ -309,18 +359,14 @@ void CaptionPane::connectAudioControls(AudioLevelControl* microphone, AudioLevel
     m_volumeUp = volumeShortcut(Qt::Key_Up);
     m_volumeDown = volumeShortcut(Qt::Key_Down);
     connect(qApp, &QApplication::focusChanged, this, &CaptionPane::updateVolumeShortcuts);
-    connect(m_audio, &WindowsAudioLevels::writeFailed, this, [this, microphone, speakers](AudioEndpoint endpoint) {
-        const QString message = endpoint == AudioEndpoint::Microphone
-            ? tr("Windows could not apply the microphone change.") : tr("Windows could not apply the sound output change.");
+    connect(m_audio, &WindowsAudioLevels::writeFailed, this, [this, speakers] {
+        const QString message = tr("Windows could not apply the sound output change.");
         emit logLine(message);
-        auto* control = endpoint == AudioEndpoint::Microphone ? microphone : speakers;
-        if (control->isVisible()) QToolTip::showText(control->mapToGlobal(QPoint()), message, control);
+        if (speakers->isVisible()) QToolTip::showText(speakers->mapToGlobal(QPoint()), message, speakers);
     });
-    for (auto* control : {microphone, speakers}) {
-        connect(m_audio, &WindowsAudioLevels::levelsChanged, control, &AudioLevelControl::setLevels);
-        connect(control, &AudioLevelControl::volumeRequested, m_audio, &WindowsAudioLevels::setVolume);
-        connect(control, &AudioLevelControl::muteRequested, m_audio, &WindowsAudioLevels::setMuted);
-    }
+    connect(m_audio, &WindowsAudioLevels::levelsChanged, speakers, &AudioLevelControl::setLevels);
+    connect(speakers, &AudioLevelControl::volumeRequested, m_audio, &WindowsAudioLevels::setVolume);
+    connect(speakers, &AudioLevelControl::muteRequested, m_audio, &WindowsAudioLevels::setMuted);
     m_audioThread.setObjectName("Windows audio levels");
     m_audioThread.start();
 }
@@ -339,7 +385,7 @@ bool CaptionPane::initialize(const Settings& settings) {
     if (m_initialized) return true;
     m_settings = settings;
     m_windowsTop.configure(settings.windowsTop);
-    emit microphoneDeviceSelected(QString::fromStdWString(settings.microphoneDeviceId));
+    emit outputDeviceSelected(QString::fromStdWString(settings.outputDeviceId));
     updateVolumeShortcuts();
     m_frame = reinterpret_cast<HWND>(window()->winId());
     if (!m_frame) return false;
@@ -462,26 +508,19 @@ void CaptionPane::wheelEvent(QWheelEvent* event) {
 void CaptionPane::UnregisterHotkeys() {
     m_hotkeyTimer.stop();
     if (m_hotkeyRegistered) ::UnregisterHotKey(m_frame, HOTKEY_SEND);
-    if (m_microphoneHotkeyRegistered) ::UnregisterHotKey(m_frame, HOTKEY_MICROPHONE_MUTE);
     for (size_t i = 0; i < m_windowHotkeys.size(); ++i) {
         if (m_windowHotkeys[i]) ::UnregisterHotKey(m_frame, HOTKEY_WINDOW_FIRST + int(i));
         m_windowHotkeys[i] = false;
     }
     m_hotkeyRegistered = false;
-    m_microphoneHotkeyRegistered = false;
 }
 
 void CaptionPane::UpdateHotkeyRegistration() {
     m_hotkeyRegistered = m_settings.hotkeyVirtualKey &&
         ::RegisterHotKey(m_frame, HOTKEY_SEND, m_settings.hotkeyModifiers | MOD_NOREPEAT, m_settings.hotkeyVirtualKey);
-    m_microphoneHotkeyRegistered = m_settings.microphoneHotkeyVirtualKey &&
-        ::RegisterHotKey(m_frame, HOTKEY_MICROPHONE_MUTE,
-                         m_settings.microphoneHotkeyModifiers | MOD_NOREPEAT, m_settings.microphoneHotkeyVirtualKey);
     UpdateWindowTitle();
     if (m_settings.hotkeyVirtualKey && !m_hotkeyRegistered)
         SetStatus(L"The Send hotkey is already in use by another app.");
-    if (m_settings.microphoneHotkeyVirtualKey && !m_microphoneHotkeyRegistered)
-        SetStatus(L"The microphone mute shortcut is unavailable. Choose another shortcut in Settings.");
     for (size_t i = 0; i < m_windowHotkeys.size(); ++i) {
         const auto chord = m_settings.windowsTop.shortcuts[i];
         m_windowHotkeys[i] = chord.key &&
@@ -502,8 +541,6 @@ bool CaptionPane::nativeEventFilter(const QByteArray&, void* message, qintptr* r
     if (msg->hwnd != m_frame) return false;
     if (msg->message == WM_HOTKEY) {
         if (msg->wParam == HOTKEY_SEND) QueueHotkeySend();
-        else if (msg->wParam == HOTKEY_MICROPHONE_MUTE && m_microphoneHotkeyRegistered)
-            emit microphoneMuteToggleRequested();
         else if (msg->wParam >= HOTKEY_WINDOW_FIRST && msg->wParam < HOTKEY_WINDOW_FIRST + windowActionCount) {
             const auto index = msg->wParam - HOTKEY_WINDOW_FIRST;
             if (!m_windowHotkeys[index]) return false;
@@ -682,13 +719,13 @@ void CaptionPane::UpdateListeningButton() {
 
 void CaptionPane::OnSettings() {
     const auto previous = m_settings.captionSource;
-    const auto previousMicrophone = m_settings.microphoneDeviceId;
+    const auto previousOutput = m_settings.outputDeviceId;
     UnregisterHotkeys();
     const bool accepted = ShowSettingsDialog(window(), m_settings, *m_audio);
-    if (m_settings.microphoneDeviceId != previousMicrophone)
-        emit microphoneDeviceSelected(QString::fromStdWString(m_settings.microphoneDeviceId));
     UpdateHotkeyRegistration();
     if (!accepted) return;
+    if (m_settings.outputDeviceId != previousOutput)
+        emit outputDeviceSelected(QString::fromStdWString(m_settings.outputDeviceId));
     m_windowsTop.configure(m_settings.windowsTop);
     updateVolumeShortcuts();
     m_settings.Save();

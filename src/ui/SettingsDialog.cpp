@@ -112,16 +112,16 @@ protected:
     }
 };
 
-void populateMicrophones(QComboBox* combo, const QList<MicrophoneDevice>& devices, const MicrophoneDevice& selected) {
+void populateOutputs(QComboBox* combo, const QList<SoundOutputDevice>& devices, const SoundOutputDevice& selected) {
     combo->clear();
-    combo->addItem(QObject::tr("Windows default"), QVariant::fromValue(MicrophoneDevice{}));
+    combo->addItem(QObject::tr("Windows default"), QVariant::fromValue(SoundOutputDevice{}));
     int index = 0;
     for (const auto& device : devices) {
         combo->addItem(device.name, QVariant::fromValue(device));
         if (device.id == selected.id) index = combo->count() - 1;
     }
     if (!selected.id.isEmpty() && index == 0) {
-        const QString name = selected.name.isEmpty() ? QObject::tr("Selected microphone") : selected.name;
+        const QString name = selected.name.isEmpty() ? QObject::tr("Selected sound output") : selected.name;
         combo->addItem(QObject::tr("%1 (unavailable)").arg(name), QVariant::fromValue(selected));
         index = combo->count() - 1;
     }
@@ -288,33 +288,31 @@ bool ShowSettingsDialog(QWidget* owner, Settings& settings, WindowsAudioLevels& 
 
     QList<ShortcutBinding> bindings;
     GlobalShortcut send{settings.hotkeyModifiers, settings.hotkeyVirtualKey};
-    GlobalShortcut mute{settings.microphoneHotkeyModifiers, settings.microphoneHotkeyVirtualKey};
     addShortcut(form, QObject::tr("Send shortcut"), "sendHotkey", send, bindings);
 
-    auto* microphone = new QComboBox(&dialog);
-    microphone->setObjectName("microphoneDevice");
-    microphone->setAccessibleName(QObject::tr("Microphone"));
-    microphone->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    microphone->setMinimumContentsLength(32);
-    form->addRow(QObject::tr("Microphone"), microphone);
-    populateMicrophones(microphone, {}, {QString::fromStdWString(settings.microphoneDeviceId),
-                                         QString::fromStdWString(settings.microphoneDeviceName)});
-    QList<MicrophoneDevice> lastDevices;
-    QObject::connect(&audio, &WindowsAudioLevels::microphonesListed, &dialog, [&](const QList<MicrophoneDevice>& devices) {
+    auto* output = new QComboBox(&dialog);
+    output->setObjectName("soundOutputDevice");
+    output->setAccessibleName(QObject::tr("Sound output"));
+    output->setToolTip(QObject::tr("Choose the speakers or headphones controlled by Meeting Handler."));
+    output->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    output->setMinimumContentsLength(32);
+    form->addRow(QObject::tr("Sound output"), output);
+    populateOutputs(output, {}, {QString::fromStdWString(settings.outputDeviceId),
+                                 QString::fromStdWString(settings.outputDeviceName)});
+    QList<SoundOutputDevice> lastDevices;
+    QObject::connect(&audio, &WindowsAudioLevels::outputDevicesListed, &dialog, [&](const QList<SoundOutputDevice>& devices) {
         if (devices == lastDevices) return;
         lastDevices = devices;
-        populateMicrophones(microphone, devices, microphone->currentData().value<MicrophoneDevice>());
+        populateOutputs(output, devices, output->currentData().value<SoundOutputDevice>());
     });
     QTimer rescan;
-    QObject::connect(&rescan, &QTimer::timeout, &audio, &WindowsAudioLevels::listMicrophones);
+    QObject::connect(&rescan, &QTimer::timeout, &audio, &WindowsAudioLevels::listOutputDevices);
     rescan.start(2000);
-    QMetaObject::invokeMethod(&audio, &WindowsAudioLevels::listMicrophones, Qt::QueuedConnection);
-
-    addShortcut(form, QObject::tr("Microphone mute shortcut"), "microphoneHotkey", mute, bindings);
+    QMetaObject::invokeMethod(&audio, &WindowsAudioLevels::listOutputDevices, Qt::QueuedConnection);
 
     auto* volumeArrows = new QCheckBox(QObject::tr("Use Up and Down arrows for speaker volume"), &dialog);
     volumeArrows->setObjectName("speakerVolumeArrowKeys");
-    volumeArrows->setToolTip(QObject::tr("Adjust Windows speaker volume while Meeting Handler is focused."));
+    volumeArrows->setToolTip(QObject::tr("Adjust the selected sound output while Meeting Handler is focused."));
     volumeArrows->setChecked(settings.speakerVolumeArrowKeys);
     form->addRow(volumeArrows);
 
@@ -383,11 +381,9 @@ bool ShowSettingsDialog(QWidget* owner, Settings& settings, WindowsAudioLevels& 
     settings.saveFolder = folder->text().toStdWString();
     settings.hotkeyModifiers = send.modifiers;
     settings.hotkeyVirtualKey = send.key;
-    const auto selected = microphone->currentData().value<MicrophoneDevice>();
-    settings.microphoneDeviceId = selected.id.toStdWString();
-    settings.microphoneDeviceName = selected.name.toStdWString();
-    settings.microphoneHotkeyModifiers = mute.modifiers;
-    settings.microphoneHotkeyVirtualKey = mute.key;
+    const auto selected = output->currentData().value<SoundOutputDevice>();
+    settings.outputDeviceId = selected.id.toStdWString();
+    settings.outputDeviceName = selected.name.toStdWString();
     settings.speakerVolumeArrowKeys = volumeArrows->isChecked();
     return true;
 }

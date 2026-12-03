@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
-    [string]$QtPath = $(if ($env:QT_MSVC_DIR) { $env:QT_MSVC_DIR } else { 'C:\Qt\6.8.3\msvc2022_64' })
+    [string]$QtPath = $(if ($env:QT_MSVC_DIR) { $env:QT_MSVC_DIR } else { 'C:\Qt\6.8.3\msvc2022_64' }),
+    [switch]$SkipTests
 )
 $ErrorActionPreference = 'Stop'
 $deploy = Join-Path $QtPath 'bin\windeployqt.exe'
@@ -34,6 +35,10 @@ if ($Configuration -eq 'Release') {
 }
 & $deploy @deployArgs $exe
 if ($LASTEXITCODE) { throw 'Qt deployment failed.' }
+if ($SkipTests) {
+    Write-Host "Built $exe"
+    return
+}
 & $ctest --test-dir $buildDir -C $Configuration --output-on-failure
 if ($LASTEXITCODE) { throw 'Regression tests failed.' }
 Write-Host "Built and tested $exe"

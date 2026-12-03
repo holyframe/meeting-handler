@@ -49,8 +49,7 @@ signals:
     void logLine(const QString& text);
     void logToggled(bool visible);
     void audioMonitoringChanged(bool enabled);
-    void microphoneDeviceSelected(const QString& deviceId);
-    void microphoneMuteToggleRequested();
+    void outputDeviceSelected(const QString& deviceId);
     void speakerVolumeStepRequested(bool increase);
 
 protected:
@@ -66,7 +65,7 @@ protected:
 private:
     void createControls();
     QWidget* createFormattingBar();
-    void connectAudioControls(AudioLevelControl* microphone, AudioLevelControl* speakers);
+    void connectSpeakerControl(AudioLevelControl* speakers);
     void updateVolumeShortcuts();
     void restoreToolbarHeight();
     void ApplyTheme();
@@ -105,7 +104,6 @@ private:
     bool m_initialized = false;
     bool m_restoreToolbar = true;
     bool m_hotkeyRegistered = false;
-    bool m_microphoneHotkeyRegistered = false;
     WindowsTop m_windowsTop;
     std::array<bool, windowActionCount> m_windowHotkeys{};
     bool m_windowPickDrag = false;

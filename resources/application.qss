@@ -36,7 +36,7 @@ QWidget#targetViewport, QScrollArea#targetScroll, QFrame#collapseBar { backgroun
 QToolButton[toolbarGlyph="true"], QToolButton#jumpToLatest { font-family: "Segoe MDL2 Assets"; }
 QToolButton[toolbarGlyph="true"] { font-size: 11pt; }
 QToolButton#jumpToLatest { border-radius: 16px; font-size: 14px; }
-QToolButton#microphoneMute:enabled:checked, QToolButton#speakerMute:enabled:checked {
+QToolButton#speakerMute:enabled:checked {
     background-color: #a32434;
     color: palette(bright-text);
 }
