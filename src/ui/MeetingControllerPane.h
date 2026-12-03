@@ -59,15 +59,6 @@ signals:
                                 const QString& tabName,
                                 bool muted,
                                 const QString& requestKey);
-    void audioReadRequested(quintptr hwndValue,
-                            const QString& tabRuntimeId,
-                            const QString& tabName,
-                            const QString& requestKey);
-    void audioSetRequested(quintptr hwndValue,
-                           const QString& tabRuntimeId,
-                           const QString& tabName,
-                           bool connected,
-                           const QString& requestKey);
     void prepareImportedMeetingsRequested(const QJsonArray& targets);
 
 private slots:
@@ -78,8 +69,6 @@ private slots:
     void onMeetingActivated(const QJsonObject& result);
     void onMicrophoneRead(const QJsonObject& result);
     void onMicrophoneSet(const QJsonObject& result);
-    void onAudioConnectionRead(const QJsonObject& result);
-    void onAudioConnectionSet(const QJsonObject& result);
     void onBatchMeetingFinished(const QJsonObject& result);
     void onBatchFinished(int skipped);
     void onImportedMeetingsPrepared(const QJsonArray& results);
@@ -87,8 +76,6 @@ private slots:
     void inspectSelectedWindow();
     void requestMeetingTabImport();
     void requestMuteAll();
-    void requestSoundOffAll();
-    void requestRefreshConnections();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -111,13 +98,9 @@ private:
     void activateMeeting(const QString& key);
     void readMicrophone(const QString& key);
     void setMicrophone(const QString& key, bool muted);
-    void readSound(const QString& key);
-    void setSound(const QString& key, bool on);
     ManagedMeeting* findMeeting(const QString& key);
     void setMeetingBusy(bool busy, const QString& statusMessage);
-    void startMeetingBatch(MeetingBatch::Operation operation);
     void applyMicrophoneResult(const QJsonObject& result, const QString& action);
-    void applyAudioResult(const QJsonObject& result, const QString& action);
     QFrame* meetingCardFor(QWidget* widget) const;
     QFrame* meetingCardAt(const QPoint& globalPos) const;
     void setCardFlag(QFrame* card, const char* name, bool on);
@@ -135,7 +118,6 @@ private:
     QThread* workerThread_ = nullptr;
     UiaWorker* worker_ = nullptr;
     MeetingBatch* batch_ = nullptr;
-    MeetingBatch::Operation batchOperation_ = MeetingBatch::Operation::Refresh;
     int batchChanged_ = 0;
     int batchAlready_ = 0;
     QStringList batchFailures_;
@@ -151,7 +133,7 @@ private:
     QPushButton* dashboardPickUpButton_ = nullptr;
     QPushButton* dashboardMuteAllButton_ = nullptr;
     QPushButton* dashboardSoundOffButton_ = nullptr;
-    QPushButton* uiaRefreshButton_ = nullptr;
+    QPushButton* connectionStatus_ = nullptr;
     QLabel* batchProgress_ = nullptr;
     QPushButton* cancelRemaining_ = nullptr;
 

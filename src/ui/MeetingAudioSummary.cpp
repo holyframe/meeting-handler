@@ -41,7 +41,7 @@ MeetingAudioSummary::MeetingAudioSummary(QWidget* parent)
     setAccessibleName(tr("Meeting audio status"));
     setHorizontalHeaderLabels({tr("Meeting"), tr("Microphone"), tr("Sound")});
     horizontalHeaderItem(Microphone)->setToolTip(tr("Last microphone state reported by Zoom."));
-    horizontalHeaderItem(Sound)->setToolTip(tr("Last computer-audio connection reported by Zoom."));
+    horizontalHeaderItem(Sound)->setToolTip(tr("Sound is not read or controlled by Meeting Handler."));
 
     horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     horizontalHeader()->setHighlightSections(false);
@@ -129,16 +129,5 @@ void MeetingAudioSummary::updateMeeting(int row, const ManagedMeeting& meeting)
         setCell(Microphone, tr("Unknown"));
         break;
     }
-    switch (meeting.sound)
-    {
-    case ManagedMeeting::Sound::On:
-        setCell(Sound, tr("On"), Appearance::Positive);
-        break;
-    case ManagedMeeting::Sound::Off:
-        setCell(Sound, tr("Off"));
-        break;
-    case ManagedMeeting::Sound::Unknown:
-        setCell(Sound, tr("Unknown"));
-        break;
-    }
+    setCell(Sound, QStringLiteral("\u2014"))->setToolTip(tr("Sound is not available."));
 }

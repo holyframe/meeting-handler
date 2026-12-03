@@ -44,7 +44,6 @@ void ManagedMeeting::applyObservation(const QJsonObject& result)
         || (result.contains("verified") && !result.value("verified").toBool()))
     {
         microphone = Microphone::Unknown;
-        sound = Sound::Unknown;
         return;
     }
 
@@ -52,20 +51,4 @@ void ManagedMeeting::applyObservation(const QJsonObject& result)
     microphone = state == "muted" ? Microphone::Muted
         : state == "unmuted" ? Microphone::Unmuted
         : state == "audioNotConnected" ? Microphone::AudioNotConnected : Microphone::Unknown;
-
-    if (result.contains("audioState"))
-    {
-        const QString audioState = result.value("audioState").toString();
-        sound = audioState == "connected" ? Sound::On
-            : audioState == "disconnected" ? Sound::Off : Sound::Unknown;
-    }
-    else
-    {
-        // A microphone action does not change a previously verified computer
-        // connection. Never infer sound-on from a microphone label by itself.
-        if (microphone == Microphone::AudioNotConnected)
-            sound = Sound::Off;
-        else if (microphone == Microphone::Unknown || sound != Sound::On)
-            sound = Sound::Unknown;
-    }
 }

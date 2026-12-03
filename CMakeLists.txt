@@ -39,7 +39,6 @@ add_library(meeting_handler_core STATIC
     src/captions/Util.cpp
     src/meetings/ManagedMeeting.cpp
     src/meetings/MeetingBatch.cpp
-    src/meetings/ZoomAudioState.cpp
     src/meetings/ZoomMeetingController.cpp
     src/windows/ActiveTabPicker.cpp
     src/windows/ActiveWindowFollower.cpp

@@ -15,7 +15,7 @@ class MeetingBatch final : public QObject
     Q_OBJECT
 
 public:
-    enum class Operation { Mute, SoundOff, Refresh };
+    enum class Operation { Mute };
     static constexpr int MeetingTimeoutMs = 12000;
 
     explicit MeetingBatch(QObject* parent = nullptr, int timeoutMs = MeetingTimeoutMs);
@@ -45,7 +45,7 @@ private:
     QTimer timer_;
     QDeadlineTimer deadline_;
     QJsonArray targets_;
-    Operation operation_ = Operation::Refresh;
+    Operation operation_ = Operation::Mute;
     int index_ = 0;
     bool waiting_ = false;
     bool cancelRequested_ = false;

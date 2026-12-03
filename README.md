@@ -52,4 +52,4 @@ Caption preferences use `LiveCaptionView.ini` beside the executable. The default
 
 **Pick up meeting tabs** lists Zoom meeting and join pages in Chrome, grouped by profile. When Chrome hides a tab's address, the picker recognizes standard Zoom meeting and webinar titles. Showing a tab in Chrome before opening the picker lets it identify a meeting with a custom title.
 
-The controller keeps imported meeting tabs in memory for the session. Refresh reads microphone and computer-audio state from Chrome. Sound Off disconnects Zoom computer audio in both directions. The controller tests use simulated audio transitions and exercise the worker process. [Dashboard design reference](docs/dashboard-reference.png)
+The controller keeps imported meeting tabs in memory for the session. It reads and changes only each meeting's Zoom microphone; the sound buttons and the Sound column are shown but disabled, and Meeting Handler never reads or changes Zoom computer audio. The controller tests use simulated microphone results and exercise the worker process. [Dashboard design reference](docs/dashboard-reference.png)

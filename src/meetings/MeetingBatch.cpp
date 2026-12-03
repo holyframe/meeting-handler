@@ -218,8 +218,6 @@ int MeetingBatch::runWorker()
         writeMessage({{"type", "result"}, {"result", result}});
     };
     QObject::connect(&worker, &UiaWorker::microphoneSet, reply);
-    QObject::connect(&worker, &UiaWorker::audioConnectionSet, reply);
-    QObject::connect(&worker, &UiaWorker::audioConnectionRead, reply);
     QObject::connect(&worker, &UiaWorker::diagnostic, [](const QString& message) {
         writeMessage({{"type", "diagnostic"}, {"message", message}});
     });
@@ -244,8 +242,6 @@ int MeetingBatch::runWorker()
         switch (static_cast<Operation>(request.value("operation").toInt(-1)))
         {
         case Operation::Mute: worker.setMicrophoneMuted(hwnd, id, name, true, key); break;
-        case Operation::SoundOff: worker.setAudioConnected(hwnd, id, name, false, key); break;
-        case Operation::Refresh: worker.readAudioConnection(hwnd, id, name, key); break;
         default: reply({{"ok", false}, {"requestKey", key}, {"error", "Unknown meeting batch operation."}}); break;
         }
     }

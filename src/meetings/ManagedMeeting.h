@@ -6,7 +6,6 @@
 struct ManagedMeeting
 {
     enum class Microphone { Unknown, Muted, Unmuted, AudioNotConnected };
-    enum class Sound { Unknown, On, Off };
 
     QString windowHandle;
     qint64 processId = 0;
@@ -17,7 +16,6 @@ struct ManagedMeeting
     QString meetingId;
     QString profileName;
     Microphone microphone = Microphone::Unknown;
-    Sound sound = Sound::Unknown;
 
     QString key() const { return windowHandle + '/' + tabRuntimeId; }
     QString displayTitle() const { return title.isEmpty() ? QStringLiteral("Zoom meeting") : title; }
@@ -29,7 +27,10 @@ struct ManagedMeeting
 
     static ManagedMeeting fromTab(const QJsonObject& tab);
     bool matches(const ManagedMeeting& other) const;
-    bool hasKnownSound() const { return sound != Sound::Unknown; }
+    bool hasKnownMicrophone() const
+    {
+        return microphone == Microphone::Muted || microphone == Microphone::Unmuted;
+    }
     QJsonObject automationTarget() const;
     void applyObservation(const QJsonObject& result);
 };

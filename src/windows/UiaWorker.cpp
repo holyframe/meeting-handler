@@ -173,33 +173,6 @@ void UiaWorker::setMicrophoneMuted(
     emit microphoneSet(result);
 }
 
-void UiaWorker::readAudioConnection(
-    quintptr hwndValue, const QString& tabRuntimeId,
-    const QString& tabName, const QString& requestKey)
-{
-    initialize();
-    QJsonObject result = automation_
-        ? ZoomMeetingController(automation_.Get(), [this](const QString& message) { emit diagnostic(message); })
-              .readAudioConnection(hwndValue, tabRuntimeId, tabName)
-        : QJsonObject{{"ok", false}, {"error", "UI Automation could not be initialized."}};
-    result.insert("requestKey", requestKey);
-    emit audioConnectionRead(result);
-}
-
-void UiaWorker::setAudioConnected(
-    quintptr hwndValue, const QString& tabRuntimeId,
-    const QString& tabName, bool connected, const QString& requestKey)
-{
-    initialize();
-    QJsonObject result = automation_
-        ? ZoomMeetingController(automation_.Get(), [this](const QString& message) { emit diagnostic(message); })
-              .setAudioConnected(hwndValue, tabRuntimeId, tabName, connected)
-        : QJsonObject{{"ok", false}, {"error", "UI Automation could not be initialized."}};
-    result.insert("requestKey", requestKey);
-    result.insert("requestedConnected", connected);
-    emit audioConnectionSet(result);
-}
-
 void UiaWorker::prepareImportedMeetings(const QJsonArray& targets)
 {
     initialize();
