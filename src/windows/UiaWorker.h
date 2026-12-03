@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+#include <optional>
 
 #include <windows.h>
 #include <objbase.h>
@@ -17,6 +18,7 @@ class UiaWorker final : public QObject
 public:
     explicit UiaWorker(QObject* parent = nullptr);
     ~UiaWorker() override;
+    QJsonObject siteSound(const QJsonObject& target, std::optional<bool> turnOn);
 
 public slots:
     void initialize();

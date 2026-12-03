@@ -41,7 +41,7 @@ MeetingAudioSummary::MeetingAudioSummary(QWidget* parent)
     setAccessibleName(tr("Meeting audio status"));
     setHorizontalHeaderLabels({tr("Meeting"), tr("Microphone"), tr("Sound")});
     horizontalHeaderItem(Microphone)->setToolTip(tr("Last microphone state reported by Zoom."));
-    horizontalHeaderItem(Sound)->setToolTip(tr("Sound is not read or controlled by Meeting Handler."));
+    horizontalHeaderItem(Sound)->setToolTip(tr("Last site sound setting reported by Chrome. Double-click a value to check again."));
 
     horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     horizontalHeader()->setHighlightSections(false);
@@ -63,14 +63,16 @@ MeetingAudioSummary::MeetingAudioSummary(QWidget* parent)
     connect(this, &QTableWidget::itemDoubleClicked, this, [this](const QTableWidgetItem* cell) {
         if (cell->column() == MeetingName)
             emit meetingNameDoubleClicked(cell->data(Qt::UserRole).toString());
+        else if (cell->column() == Sound)
+            emit siteSoundCheckRequested(item(cell->row(), MeetingName)->data(Qt::UserRole).toString());
     });
     hide();
 }
 
 void MeetingAudioSummary::mouseMoveEvent(QMouseEvent* event)
 {
-    viewport()->setCursor(indexAt(event->position().toPoint()).column() == MeetingName
-        ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    const auto column = indexAt(event->position().toPoint()).column();
+    viewport()->setCursor(column == MeetingName || column == Sound ? Qt::PointingHandCursor : Qt::ArrowCursor);
     QTableWidget::mouseMoveEvent(event);
 }
 
@@ -129,5 +131,9 @@ void MeetingAudioSummary::updateMeeting(int row, const ManagedMeeting& meeting)
         setCell(Microphone, tr("Unknown"));
         break;
     }
-    setCell(Sound, QStringLiteral("\u2014"))->setToolTip(tr("Sound is not available."));
+    const auto state = meeting.sound == ManagedMeeting::Sound::On ? tr("On")
+                     : meeting.sound == ManagedMeeting::Sound::Off ? tr("Off") : tr("Unknown");
+    auto* sound = setCell(Sound, state, Appearance::Link);
+    sound->setToolTip(tr("Chrome site sound. Double-click to check again."));
+    sound->setData(Qt::AccessibleDescriptionRole, sound->toolTip());
 }

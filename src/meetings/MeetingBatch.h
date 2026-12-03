@@ -15,13 +15,14 @@ class MeetingBatch final : public QObject
     Q_OBJECT
 
 public:
-    enum class Operation { Mute };
+    enum class Operation { Mute, SoundOff, SoundOn, ReadSound };
     static constexpr int MeetingTimeoutMs = 12000;
 
     explicit MeetingBatch(QObject* parent = nullptr, int timeoutMs = MeetingTimeoutMs);
     ~MeetingBatch() override;
 
     void start(Operation operation, const QJsonArray& targets);
+    Operation operation() const { return operation_; }
     void cancelRemaining();
     static int runWorker();
 

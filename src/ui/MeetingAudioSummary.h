@@ -15,6 +15,7 @@ public:
 
 signals:
     void meetingNameDoubleClicked(const QString& key);
+    void siteSoundCheckRequested(const QString& key);
 
 protected:
     void mouseMoveEvent(QMouseEvent* event) override;

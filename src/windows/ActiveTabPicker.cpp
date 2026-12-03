@@ -58,24 +58,18 @@ bool isZoomHost(const QString& host)
     return false;
 }
 
-QString pageTitle(const QString& accessibleName)
+}
+
+QString ActiveTabPicker::pageTitle(const QString& accessibleName)
 {
-    // Chrome adds media state to the accessible name of a tab that is in a call.
-    static const QRegularExpression mediaStatus(QStringLiteral(
-        R"((?: - (?:Audio (?:playing|muted)|(?:Camera(?: and microphone)?|Microphone) recording|(?:Tab|Desktop) content shared))+$)"),
+    // Chrome appends media and memory status to a tab's accessible name.
+    static const QRegularExpression tabStatus(QStringLiteral(
+        R"((?: - (?:Audio (?:playing|muted)|(?:Camera(?: and microphone)?|Microphone) recording|(?:Tab|Desktop) content shared|(?:High )?Memory usage - [\d.,]+ [KMGT]?B))+$)"),
         QRegularExpression::CaseInsensitiveOption);
-    return accessibleName.simplified().remove(mediaStatus);
+    return accessibleName.simplified().remove(tabStatus);
 }
 
-QJsonObject failure(const QString& error)
-{
-    return QJsonObject{
-        {"ok", false},
-        {"error", error}
-    };
-}
-
-QUrl readWindowAddress(const BrowserUi& ui, QString* source)
+QUrl ActiveTabPicker::readWindowAddress(const BrowserUi& ui, QString* source)
 {
     // Prefer the loaded page when the omnibox contains an unsubmitted address.
     for (const auto& document : ui.documents)
@@ -86,7 +80,7 @@ QUrl readWindowAddress(const BrowserUi& ui, QString* source)
             readStringProperty(document.Get(), UIA_ValueValuePropertyId));
         if (url.isValid())
         {
-            *source = "document";
+            if (source) *source = "document";
             return url;
         }
     }
@@ -97,12 +91,19 @@ QUrl readWindowAddress(const BrowserUi& ui, QString* source)
             readStringProperty(edit.Get(), UIA_ValueValuePropertyId));
         if (url.isValid())
         {
-            *source = "addressBar";
+            if (source) *source = "addressBar";
             return url;
         }
     }
 
     return {};
+}
+
+namespace
+{
+QJsonObject failure(const QString& error)
+{
+    return {{"ok", false}, {"error", error}};
 }
 
 QJsonObject makeTabRecord(

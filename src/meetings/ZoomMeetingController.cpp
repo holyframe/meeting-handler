@@ -1,5 +1,6 @@
 #include "ZoomMeetingController.h"
 
+#include "windows/ActiveTabPicker.h"
 #include "windows/UiaSupport.h"
 
 #include <QThread>
@@ -82,8 +83,9 @@ int matchStrength(const QString& name)
 
     return 1;
 }
+}
 
-bool invokeElement(IUIAutomationElement* element)
+bool ZoomMeetingController::invokeElement(IUIAutomationElement* element)
 {
     ComPtr<IUIAutomationInvokePattern> invoke;
     if (SUCCEEDED(element->GetCurrentPatternAs(
@@ -103,7 +105,6 @@ bool invokeElement(IUIAutomationElement* element)
 
     return false;
 }
-}
 
 ZoomMeetingController::ZoomMeetingController(IUIAutomation* automation)
 {
@@ -121,23 +122,18 @@ ComPtr<IUIAutomationElement> ZoomMeetingController::rootOf(HWND hwnd) const
 }
 
 ComPtr<IUIAutomationElement> ZoomMeetingController::findTab(
-    const ComPtr<IUIAutomationElement>& root,
+    const uia::BrowserUi& ui,
     const QString& tabRuntimeId,
-    const QString& tabName) const
+    const QString& tabName)
 {
-    ComPtr<IUIAutomationTreeWalker> walker;
-    if (FAILED(automation_->get_ControlViewWalker(walker.GetAddressOf())) || !walker)
-        return {};
-
-    const uia::BrowserUi ui = uia::scanBrowserUi(walker.Get(), root.Get());
-
     for (const auto& item : ui.tabItems)
     {
         if (!tabRuntimeId.isEmpty() && uia::readRuntimeId(item.Get()) == tabRuntimeId)
             return item;
     }
 
-    if (tabName.isEmpty())
+    const QString title = ActiveTabPicker::pageTitle(tabName);
+    if (title.isEmpty())
         return {};
 
     // Chrome rebuilds tab elements when tabs are dragged or reordered, so the
@@ -145,7 +141,7 @@ ComPtr<IUIAutomationElement> ZoomMeetingController::findTab(
     ComPtr<IUIAutomationElement> titleMatch;
     for (const auto& item : ui.tabItems)
     {
-        if (uia::readStringProperty(item.Get(), UIA_NamePropertyId) == tabName)
+        if (ActiveTabPicker::pageTitle(uia::readStringProperty(item.Get(), UIA_NamePropertyId)) == title)
         {
             if (titleMatch)
                 return {}; // Duplicate titles cannot identify a meeting safely.
@@ -153,6 +149,18 @@ ComPtr<IUIAutomationElement> ZoomMeetingController::findTab(
         }
     }
     return titleMatch;
+}
+
+bool ZoomMeetingController::selectTab(IUIAutomationElement* tab)
+{
+    if (uia::readBooleanProperty(tab, UIA_SelectionItemIsSelectedPropertyId))
+        return true;
+    ComPtr<IUIAutomationSelectionItemPattern> selection;
+    if (FAILED(tab->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_PPV_ARGS(selection.GetAddressOf())))
+        || !selection || FAILED(selection->Select()))
+        return false;
+    QThread::msleep(kSelectSettleMs);
+    return uia::readBooleanProperty(tab, UIA_SelectionItemIsSelectedPropertyId);
 }
 
 ComPtr<IUIAutomationElement> ZoomMeetingController::findLiveDocument(HWND hwnd) const
@@ -267,25 +275,14 @@ QJsonObject ZoomMeetingController::activateTab(
     if (!root)
         return failure("The Chrome window could not be read through UI Automation.");
 
-    ComPtr<IUIAutomationElement> tab = findTab(root, tabRuntimeId, tabName);
+    ComPtr<IUIAutomationTreeWalker> walker;
+    automation_->get_ControlViewWalker(walker.GetAddressOf());
+    const auto tab = findTab(uia::scanBrowserUi(walker.Get(), root.Get()), tabRuntimeId, tabName);
     if (!tab)
         return failure("That tab is no longer open in its Chrome window.");
 
-    bool selected = uia::readBooleanProperty(
-        tab.Get(), UIA_SelectionItemIsSelectedPropertyId);
-
-    ComPtr<IUIAutomationSelectionItemPattern> selection;
-    if (!selected && SUCCEEDED(tab->GetCurrentPatternAs(
-            UIA_SelectionItemPatternId, IID_PPV_ARGS(selection.GetAddressOf())))
-        && selection)
-    {
-        if (FAILED(selection->Select()))
-            return failure("Chrome refused to switch to that tab.");
-
-        QThread::msleep(kSelectSettleMs);
-        selected = uia::readBooleanProperty(
-            tab.Get(), UIA_SelectionItemIsSelectedPropertyId);
-    }
+    if (!selectTab(tab.Get()))
+        return failure("The tab did not become the selected tab in its window.");
 
     if (bringToFront)
     {
@@ -294,9 +291,6 @@ QJsonObject ZoomMeetingController::activateTab(
 
         SetForegroundWindow(hwnd);
     }
-
-    if (!selected)
-        return failure("The tab did not become the selected tab in its window.");
 
     return QJsonObject{
         {"ok", true},

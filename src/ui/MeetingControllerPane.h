@@ -86,9 +86,9 @@ private:
 
     QFrame* createMeetingCard(const ManagedMeeting& meeting);
     void refreshMeetingCards();
-    void refreshBatchCard(const QString& previousKey, const ManagedMeeting& meeting);
+    void updateMeetingCard(const QString& previousKey, const ManagedMeeting& meeting);
     void updateMeetingCounts();
-    void refreshActionTooltips();
+    void refreshHeaderActions();
     void refreshCollapseTitle();
     void layoutMeetingCards();
     void syncMeetingsStrip();
@@ -98,6 +98,7 @@ private:
     void activateMeeting(const QString& key);
     void readMicrophone(const QString& key);
     void setMicrophone(const QString& key, bool muted);
+    void runMeetingAction(MeetingBatch::Operation operation, const QString& key = {});
     ManagedMeeting* findMeeting(const QString& key);
     void setMeetingBusy(bool busy, const QString& statusMessage);
     void applyMicrophoneResult(const QJsonObject& result, const QString& action);
@@ -118,6 +119,7 @@ private:
     QThread* workerThread_ = nullptr;
     UiaWorker* worker_ = nullptr;
     MeetingBatch* batch_ = nullptr;
+    QString batchTargetKey_;
     int batchChanged_ = 0;
     int batchAlready_ = 0;
     QStringList batchFailures_;

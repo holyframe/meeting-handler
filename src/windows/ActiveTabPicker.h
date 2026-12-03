@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 
 class QUrl;
+namespace uia { struct BrowserUi; }
 
 class ActiveTabPicker
 {
@@ -16,6 +17,8 @@ public:
 
     QJsonObject listChromeTabs() const;
     static bool isZoomMeetingTab(const QUrl& address, const QString& tabTitle, QString* meetingId = nullptr);
+    static QString pageTitle(const QString& accessibleName);
+    static QUrl readWindowAddress(const uia::BrowserUi& ui, QString* source = nullptr);
 
 private:
     QJsonObject readWindowTabs(HWND hwnd,

@@ -37,6 +37,8 @@ namespace
 // and process deadlines can be exercised without opening a Chrome tab.
 int runTestBatchWorker()
 {
+    using Operation = MeetingBatch::Operation;
+    QString siteSound = "on";
     std::string line;
     while (std::getline(std::cin, line))
     {
@@ -54,6 +56,14 @@ int runTestBatchWorker()
             {"ok", true}, {"verified", true}, {"changed", !id.startsWith("already")},
             {"state", "muted"}, {"fixturePid", QCoreApplication::applicationPid()}
         };
+        const auto action = static_cast<Operation>(request.value("operation").toInt());
+        if (action != Operation::Mute) {
+            result.remove("state");
+            if (action == Operation::ReadSound) result.insert("changed", false);
+            else siteSound = action == Operation::SoundOn ? "on" : "off";
+            result.insert("soundState", action == Operation::ReadSound && id == "other-profile" ? "on" : siteSound);
+            result.insert("operation", static_cast<int>(action));
+        }
         if (id == "new-id")
             result.insert("tabRuntimeId", "resolved-tab");
         const QJsonObject message{{"type", "result"}, {"result", result}};
@@ -95,51 +105,89 @@ private slots:
         app_theme::apply(UiTheme::Dark);
     }
 
-    void soundButtonsStayVisibleButDisabled()
+    void siteSoundActionsVerifyRelatedTabsIndependentlyOfMicrophones()
     {
+        using Operation = MeetingBatch::Operation;
         MeetingControllerPane window;
-        populate(window, ManagedMeeting::Microphone::Muted);
+        QVERIFY(!window.dashboardSoundOffButton_->isEnabled());
+        populate(window, ManagedMeeting::Microphone::Unmuted);
+        window.meetings_.first().host = "app.zoom.us";
+        window.meetings_.first().processId = 123;
         auto second = window.meetings_.first();
         second.tabRuntimeId = "second-tab";
-        second.microphone = ManagedMeeting::Microphone::Unknown;
+        second.microphone = ManagedMeeting::Microphone::AudioNotConnected;
+        second.sound = ManagedMeeting::Sound::On;
+        window.meetings_.append(second);
+        second.windowHandle = "ABCD";
+        second.tabRuntimeId = "other-profile";
+        window.meetings_.append(second);
+        second.tabRuntimeId = "other-site";
+        second.host = "us02web.zoom.us";
         window.meetings_.append(second);
         window.refreshMeetingCards();
         window.show();
-        QSignalSpy started(window.batch_, &MeetingBatch::meetingStarted);
-        for (int index = 0; index < window.meetingCards_.size(); ++index)
-        {
-            auto* button = window.meetingCards_.at(index)->findChild<QPushButton*>("soundButton");
-            QVERIFY(button && button->isVisible());
-            QCOMPARE(button->text(), "Sound");
-            QVERIFY(!button->isEnabled());
-            QVERIFY(button->toolTip().contains("not available"));
-            button->click();
-            QCOMPARE(window.audioSummary_->item(index, 2)->text(), QStringLiteral("\u2014"));
-        }
-        QVERIFY(window.dashboardMuteAllButton_->isEnabled());
-        QVERIFY(window.dashboardSoundOffButton_->isVisible());
+        QSignalSpy results(window.batch_, &MeetingBatch::meetingFinished);
+        QSignalSpy done(window.batch_, &MeetingBatch::finished);
+        const auto button = [&] { return window.meetingCards_.first()->findChild<QPushButton*>("soundButton"); };
+        QVERIFY(button() && button()->isEnabled());
+        QCOMPARE(button()->text(), "Read Sound");
+        button()->click();
+        QTRY_COMPARE(done.size(), 1);
+        QCOMPARE(results.size(), 1);
+        QCOMPARE(button()->text(), "Sound Off");
+        QVERIFY(button()->toolTip().contains("Mute site"));
+        QVERIFY(button()->toolTip().contains("app.zoom.us"));
+        results.clear();
+        button()->click();
+        QVERIFY(!button()->isEnabled());
         QVERIFY(!window.dashboardSoundOffButton_->isEnabled());
-        QVERIFY(window.dashboardSoundOffButton_->toolTip().contains("not available"));
+        QTRY_COMPARE(done.size(), 2);
+        QCOMPARE(results.size(), 3);
+        QCOMPARE(results.at(0).first().toJsonObject().value("operation").toInt(), int(Operation::SoundOff));
+        for (int i : {1, 2})
+            QCOMPARE(results.at(i).first().toJsonObject().value("operation").toInt(), int(Operation::ReadSound));
+        QCOMPARE(window.audioSummary_->item(0, 2)->text(), "Off");
+        QCOMPARE(window.audioSummary_->item(1, 2)->text(), "Off");
+        QCOMPARE(window.audioSummary_->item(2, 2)->text(), "On");
+        QCOMPARE(window.audioSummary_->item(3, 2)->text(), "On");
+        QCOMPARE(button()->text(), "Sound On");
+        QVERIFY(button()->toolTip().contains("Unmute site"));
+        button()->click();
+        QTRY_COMPARE(done.size(), 3);
+        QCOMPARE(window.audioSummary_->item(1, 2)->text(), "On");
+        QCOMPARE(button()->text(), "Sound Off");
+        QVERIFY(window.dashboardSoundOffButton_->isEnabled());
         window.dashboardSoundOffButton_->click();
-        QVERIFY(!window.connectionStatus_->isEnabled());
-        window.connectionStatus_->click();
-        QCOMPARE(started.count(), 0);
-        QVERIFY(!window.meetingBusy_);
+        QTRY_COMPARE(done.size(), 4);
+        for (const auto& meeting : window.meetings_) QCOMPARE(meeting.sound, ManagedMeeting::Sound::Off);
+        QCOMPARE(window.meetings_.first().microphone, ManagedMeeting::Microphone::Unmuted);
+        QCOMPARE(window.meetings_.last().microphone, ManagedMeeting::Microphone::AudioNotConnected);
+        QVERIFY(window.statusMessage().startsWith("Sound Off All"));
+
+        window.onBatchMeetingFinished({{"ok", true}, {"verified", false}, {"soundState", "off"},
+            {"requestKey", window.meetings_.first().key()}});
+        QCOMPARE(window.audioSummary_->item(0, 2)->text(), "Unknown");
+        QCOMPARE(button()->text(), "Read Sound");
+        QCOMPARE(window.audioSummary_->item(0, 1)->text(), "Unmuted");
     }
 
-    void importReadsOnlyTheMicrophone()
+    void importReadsMicrophoneAndSiteSoundSeparately()
     {
         MeetingControllerPane window;
         populate(window, ManagedMeeting::Microphone::Unknown);
         const QString key = window.meetings_.first().key();
         window.onImportedMeetingsPrepared({QJsonObject{
             {"ok", true}, {"requestKey", key}, {"state", "unmuted"}, {"controlName", "Mute"},
-            {"activated", true}, {"tabRuntimeId", "test-tab"}
+            {"activated", true}, {"tabRuntimeId", "test-tab"},
+            {"siteSound", QJsonObject{{"ok", true}, {"verified", true}, {"soundState", "off"}, {"host", "app.zoom.us"}}}
         }});
         QCOMPARE(window.meetings_.first().microphone, ManagedMeeting::Microphone::Unmuted);
         QCOMPARE(window.meetingCards_.first()->objectName(), QString("meetingCardActive"));
         QCOMPARE(window.meetingCountValue_->text(), QString("1/1"));
-        QVERIFY(window.statusMessage().contains("microphone states were read"));
+        QCOMPARE(window.meetings_.first().host, "app.zoom.us");
+        QCOMPARE(window.audioSummary_->item(0, 2)->text(), "Off");
+        window.onMicrophoneRead({{"ok", true}, {"requestKey", key}, {"state", "muted"}});
+        QCOMPARE(window.audioSummary_->item(0, 2)->text(), "Off");
     }
 
     void verifiedMicrophoneResultRefreshesStateAndIdentity()
@@ -251,7 +299,7 @@ private slots:
         window.removeMeeting(firstKey);
         QCOMPARE(window.audioSummary_->rowCount(), 1);
         QCOMPARE(window.audioSummary_->item(0, 0)->text(), second.title);
-        QCOMPARE(window.audioSummary_->item(0, 2)->text(), QStringLiteral("\u2014"));
+        QCOMPARE(window.audioSummary_->item(0, 2)->text(), "Unknown");
         QCOMPARE(window.meetingCards_.first()->property("meetingKey").toString(), second.key());
         window.removeMeeting(second.key());
         QCOMPARE(window.audioSummary_->rowCount(), 0);
@@ -301,6 +349,7 @@ private slots:
         QCOMPARE(window.meetingCards_.first()->property("meetingKey").toString(), first.key());
         for (int column : {1, 2}) {
             clickCell(lastRow, column, true);
+            QTRY_VERIFY(!window.meetingBusy_);
             QCOMPARE(window.meetingCards_.first()->property("meetingKey").toString(), first.key());
             QCOMPARE(cardScroll->value(), cardScroll->maximum());
         }
@@ -314,7 +363,7 @@ private slots:
             QCOMPARE(card->property("meetingKey").toString(), cardOrder.at(row));
         }
         QCOMPARE(summary->item(lastRow, 1)->text(), "Disconnected");
-        QCOMPARE(summary->item(lastRow, 2)->text(), QStringLiteral("\u2014"));
+        QCOMPARE(summary->item(lastRow, 2)->text(), "On");
         QTRY_COMPARE(cardScroll->value(), cardScroll->minimum());
         QCOMPARE(summary->verticalScrollBar()->value(), tableScroll);
         QCOMPARE(summary->currentRow(), lastRow);
@@ -571,6 +620,7 @@ private slots:
         QTest::newRow("background meeting") << "" << "Zoom Meeting - Zoom" << true << "";
         QTest::newRow("background call using mic") << "" << "Zoom Meeting - Microphone recording" << true << "";
         QTest::newRow("background call with audio") << "" << "Zoom Meeting - Zoom - Audio playing" << true << "";
+        QTest::newRow("muted site with memory status") << "" << "Zoom Meeting - Audio muted - Memory usage - 17.0 MB" << true << "";
         QTest::newRow("background webinar") << "" << "Zoom Webinar" << true << "";
         QTest::newRow("background notes") << "" << "Zoom Meeting Notes" << false << "";
         QTest::newRow("search") << "" << "Zoom Meeting - Google Search" << false << "";
@@ -772,10 +822,12 @@ private slots:
     {
         MeetingControllerPane window;
         populate(window, ManagedMeeting::Microphone::Muted);
+        window.meetings_.first().sound = ManagedMeeting::Sound::On;
         auto disconnected = window.meetings_.first();
         disconnected.tabRuntimeId = "off-tab";
         disconnected.title = "Meeting with audio disconnected";
         disconnected.microphone = ManagedMeeting::Microphone::AudioNotConnected;
+        disconnected.sound = ManagedMeeting::Sound::Off;
         window.meetings_.append(disconnected);
         auto unknown = disconnected;
         unknown.tabRuntimeId = "unknown-tab";
@@ -783,6 +835,7 @@ private slots:
         unknown.profileName.clear();
         unknown.meetingId.clear();
         unknown.microphone = ManagedMeeting::Microphone::Unknown;
+        unknown.sound = ManagedMeeting::Sound::Unknown;
         window.meetings_.append(unknown);
         window.refreshMeetingCards();
         QCOMPARE(window.meetingCards_.at(0)->objectName(), QString("meetingCardActive"));
@@ -838,6 +891,7 @@ private slots:
         QVERIFY(lastSound->width() >= lastSound->sizeHint().width());
         QVERIFY(window.grab().save("meeting-card-sound-states-minimum.png"));
         const QStringList microphones{"Muted", "Disconnected", "Unknown"};
+        const QStringList soundStates{"On", "Off", "Unknown"};
         auto* summary = window.audioSummary_;
         QCOMPARE(window.findChildren<QTableWidget*>("meetingAudioStatus").size(), 1);
         QVERIFY(summary->isVisible());
@@ -863,7 +917,7 @@ private slots:
             QCOMPARE(name->text(), window.meetings_.at(index).title);
             QVERIFY(name->toolTip().contains(name->text()));
             QCOMPARE(mic->text(), microphones.at(index));
-            QCOMPARE(soundState->text(), QStringLiteral("\u2014"));
+            QCOMPARE(soundState->text(), soundStates.at(index));
             for (const auto* value : {mic, soundState}) {
                 const QRect cell = summary->visualItemRect(value);
                 QVERIFY(summary->viewport()->rect().contains(cell));

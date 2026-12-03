@@ -3,6 +3,7 @@
 #include "ActiveTabPicker.h"
 #include "ChromeWindowEnumerator.h"
 #include "UiaTreeInspector.h"
+#include "meetings/ManagedMeeting.h"
 #include "meetings/ZoomMeetingController.h"
 
 #include <QJsonObject>
@@ -173,6 +174,16 @@ void UiaWorker::setMicrophoneMuted(
     emit microphoneSet(result);
 }
 
+QJsonObject UiaWorker::siteSound(const QJsonObject& target, std::optional<bool> turnOn)
+{
+    initialize();
+    auto result = automation_
+        ? ZoomMeetingController(automation_.Get()).siteSound(ManagedMeeting::fromTab(target), turnOn)
+        : QJsonObject{{"ok", false}, {"error", "UI Automation could not be initialized."}};
+    result.insert("requestKey", target.value("requestKey"));
+    return result;
+}
+
 void UiaWorker::prepareImportedMeetings(const QJsonArray& targets)
 {
     initialize();
@@ -201,6 +212,11 @@ void UiaWorker::prepareImportedMeetings(const QJsonArray& targets)
                   target.value("tabName").toString())
             : QJsonObject{{"ok", false}, {"error", "The Chrome window handle is invalid."}};
 
+        if (result.value("activated").toBool()) {
+            auto selected = ManagedMeeting::fromTab(target);
+            selected.updateTabIdentity(result);
+            result.insert("siteSound", controller.siteSound(selected, std::nullopt));
+        }
         result.insert("requestKey", target.value("requestKey"));
         results.append(result);
     }

@@ -37,6 +37,14 @@
 
 namespace
 {
+using Operation = MeetingBatch::Operation;
+using Sound = ManagedMeeting::Sound;
+
+bool mayShareSiteSound(const ManagedMeeting& a, const ManagedMeeting& b)
+{
+    return !a.host.isEmpty() && a.host == b.host && a.processId == b.processId && a.key() != b.key();
+}
+
 constexpr int kMeetingCardWidth = 300;
 constexpr int kContentMargin = 12;
 constexpr int kMeetingsColumnMinimum = kMeetingCardWidth + 2 * kContentMargin;
@@ -180,7 +188,7 @@ MeetingControllerPane::MeetingControllerPane(QWidget* parent, WindowsTop* window
         const QString progress = QString("Checking meeting %1 of %2").arg(number).arg(total);
         batchProgress_->setText(progress);
         batchProgress_->setToolTip(meeting ? meeting->title : QString());
-        batchRow_->show();
+        batchRow_->setVisible(total > 1 || batchTargetKey_.isEmpty());
         batchProgress_->show();
         cancelRemaining_->setEnabled(number < total);
         cancelRemaining_->show();
@@ -203,6 +211,11 @@ MeetingControllerPane::MeetingControllerPane(QWidget* parent, WindowsTop* window
 
     connect(dashboardMuteAllButton_, &QPushButton::clicked,
             this, &MeetingControllerPane::requestMuteAll);
+    connect(dashboardSoundOffButton_, &QPushButton::clicked,
+            this, [this] { runMeetingAction(Operation::SoundOff); });
+    connect(audioSummary_, &MeetingAudioSummary::siteSoundCheckRequested, this, [this](const QString& key) {
+        runMeetingAction(Operation::ReadSound, key);
+    });
     connect(worker_, &UiaWorker::initialized,
             this, &MeetingControllerPane::onInitialized, Qt::QueuedConnection);
     connect(worker_, &UiaWorker::chromeWindowsFound,
@@ -215,7 +228,7 @@ MeetingControllerPane::MeetingControllerPane(QWidget* parent, WindowsTop* window
             worker_, &QObject::deleteLater);
 
     setStatusMessage(
-        "Ready · Pick up meeting tabs to read microphone states");
+        "Ready · Pick up meeting tabs to check microphones and site sound");
     workerThread_->start();
 }
 
@@ -322,7 +335,7 @@ QWidget* MeetingControllerPane::createDashboardPage()
     meetingsArea->viewport()->installEventFilter(this);
     contentLayout->addWidget(meetingsArea, 1);
     layoutMeetingCards();
-    refreshActionTooltips();
+    refreshHeaderActions();
 
     return page;
 }
@@ -456,7 +469,7 @@ void MeetingControllerPane::updateUiaStatus(bool ready, const QString& message)
     uiaDetail_->setText(ready
         ? "Windows UI Automation initialized"
         : "Initialization failed");
-    refreshActionTooltips();
+    refreshHeaderActions();
 
     if (batchProgress_->isHidden())
         setStatusMessage(message);
@@ -806,15 +819,17 @@ void MeetingControllerPane::onChromeTabsListed(const QJsonObject& result)
         return;
     }
 
-    appendLog(QString("Opening %1 imported meeting(s) and reading the microphone.")
+    appendLog(QString("Checking the microphone and Chrome site sound for %1 imported meeting(s).")
                   .arg(imported));
-    setMeetingBusy(true, "Opening the meeting and reading the microphone...");
+    setMeetingBusy(true, "Checking Zoom microphones and Chrome site sound...");
+    refreshMeetingCards();
     emit prepareImportedMeetingsRequested(targets);
 }
 
 void MeetingControllerPane::onImportedMeetingsPrepared(const QJsonArray& results)
 {
     QStringList failures;
+    bool soundUnread = results.isEmpty();
 
     for (const QJsonValue& value : results)
     {
@@ -824,6 +839,14 @@ void MeetingControllerPane::onImportedMeetingsPrepared(const QJsonArray& results
             continue;
 
         meeting->applyObservation(result);
+        const auto siteSound = result.value("siteSound").toObject();
+        meeting->applySiteSound(siteSound);
+        if (meeting->sound == Sound::Unknown) {
+            soundUnread = true;
+            appendLog(tr("%1 · Site sound unknown. %2").arg(meeting->title, siteSound.value("error").toString()));
+        } else {
+            appendLog(tr("%1 · Site sound %2").arg(meeting->title, siteSound.value("soundState").toString()));
+        }
 
         if (!result.value("ok").toBool())
         {
@@ -840,9 +863,10 @@ void MeetingControllerPane::onImportedMeetingsPrepared(const QJsonArray& results
         }
     }
 
-    setMeetingBusy(false, failures.isEmpty()
-        ? "Imported meetings; microphone states were read"
-        : "Imported meetings, with some microphone reads failing");
+    refreshMeetingCards();
+    setMeetingBusy(false, failures.isEmpty() && !soundUnread
+        ? tr("Imported meetings and checked microphones and site sound")
+        : tr("Imported meetings with some audio states unknown"));
 
     if (!failures.isEmpty())
     {
@@ -889,7 +913,7 @@ QFrame* MeetingControllerPane::createMeetingCard(const ManagedMeeting& meeting)
     pin->setToolTip(tr("Select this tab and keep its Chrome window above other apps."));
     const auto handle = meeting.handle();
     const auto hwnd = reinterpret_cast<HWND>(handle);
-    pin->setEnabled(windowsTop_ && !meetingBusy_);
+    pin->setEnabled(windowsTop_ != nullptr);
     if (windowsTop_) {
         pin->setChecked(windowsTop_->isPinned(hwnd));
         connect(windowsTop_, &WindowsTop::pinChanged, pin, [pin, handle](quintptr changed, bool checked) {
@@ -914,7 +938,6 @@ QFrame* MeetingControllerPane::createMeetingCard(const ManagedMeeting& meeting)
     closeButton->setFixedSize(28, 28);
     closeButton->setToolTip("Remove this meeting from the list. Zoom is not changed.");
     closeButton->setAccessibleName("Remove meeting");
-    closeButton->setEnabled(!meetingBusy_);
     connect(closeButton, &QPushButton::clicked,
             this, [this, key] { removeMeeting(key); });
     headerRow->addWidget(closeButton, 0, Qt::AlignVCenter);
@@ -930,7 +953,6 @@ QFrame* MeetingControllerPane::createMeetingCard(const ManagedMeeting& meeting)
         button->setObjectName(mute ? "dangerButton" : "secondaryButton");
         button->setMinimumWidth(0);
         button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        button->setEnabled(!meetingBusy_);
         connect(button, &QPushButton::clicked,
                 this, [this, key, mute] { setMicrophone(key, mute); });
         actionRow->addWidget(button, 3);
@@ -950,10 +972,17 @@ QFrame* MeetingControllerPane::createMeetingCard(const ManagedMeeting& meeting)
     soundButton->setObjectName("soundButton");
     soundButton->setMinimumWidth(0);
     soundButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
-    soundButton->setText("Sound");
-    soundButton->setIcon(style()->standardIcon(QStyle::SP_MediaVolume));
-    soundButton->setToolTip("Sound is not available.");
-    soundButton->setEnabled(false);
+    const bool unread = meeting.sound == Sound::Unknown;
+    const bool turnOn = meeting.sound == Sound::Off;
+    const auto action = unread ? Operation::ReadSound : turnOn ? Operation::SoundOn : Operation::SoundOff;
+    soundButton->setText(unread ? tr("Read Sound") : turnOn ? tr("Sound On") : tr("Sound Off"));
+    soundButton->setIcon(style()->standardIcon(unread ? QStyle::SP_BrowserReload
+        : turnOn ? QStyle::SP_MediaVolume : QStyle::SP_MediaVolumeMuted));
+    const QString command = turnOn ? tr("Unmute site") : tr("Mute site");
+    const QString site = meeting.host.isEmpty() ? tr("this site") : meeting.host;
+    soundButton->setToolTip(unread ? tr("Check the site sound setting in Chrome's tab menu.")
+        : tr("%1 affects all tabs for %2 in this Chrome profile. Zoom's microphone is independent.").arg(command, site));
+    connect(soundButton, &QPushButton::clicked, this, [this, key, action] { runMeetingAction(action, key); });
 
     actionRow->addWidget(soundButton, 2);
     layout->addLayout(actionRow);
@@ -995,20 +1024,21 @@ void MeetingControllerPane::refreshMeetingCards()
     audioSummary_->setMeetings(meetings_);
     layoutMeetingCards();
     updateMeetingCounts();
-
-    const bool canUseMeetings = !meetings_.isEmpty() && !meetingBusy_;
-    dashboardMuteAllButton_->setEnabled(canUseMeetings);
-    refreshActionTooltips();
+    refreshHeaderActions();
 }
 
-void MeetingControllerPane::refreshActionTooltips()
+void MeetingControllerPane::refreshHeaderActions()
 {
+    const bool canUseMeetings = !meetings_.isEmpty() && !meetingBusy_;
+    dashboardMuteAllButton_->setEnabled(canUseMeetings);
+    dashboardSoundOffButton_->setEnabled(canUseMeetings);
     const QString needMeetings = QStringLiteral("Pick up a meeting tab first.");
     dashboardMuteAllButton_->setToolTip(dashboardMuteAllButton_->accessibleName() + '\n' +
         (meetings_.isEmpty() ? needMeetings
             : tr("Switches to each meeting tab and verifies that its microphone is muted.")));
     dashboardSoundOffButton_->setToolTip(dashboardSoundOffButton_->accessibleName() + '\n' +
-        tr("Sound is not available."));
+        (meetings_.isEmpty() ? needMeetings
+            : tr("Mute each meeting site in Chrome. Other tabs for the same site and profile are also affected.")));
     connectionStatus_->setToolTip(QString("Connection status · %1\n%2")
                                       .arg(uiaValue_->text(), uiaDetail_->text()));
     connectionStatus_->setProperty(
@@ -1036,7 +1066,7 @@ void MeetingControllerPane::refreshCollapseTitle()
                                       .arg(QStringLiteral("\u25C0"), meetingCountValue_->text()));
 }
 
-void MeetingControllerPane::refreshBatchCard(const QString& previousKey, const ManagedMeeting& meeting)
+void MeetingControllerPane::updateMeetingCard(const QString& previousKey, const ManagedMeeting& meeting)
 {
     for (int row = 0; row < meetingCards_.size(); ++row)
     {
@@ -1288,7 +1318,8 @@ void MeetingControllerPane::setMeetingBusy(bool busy, const QString& statusMessa
         setStatusMessage(statusMessage);
 
     dashboardPickUpButton_->setEnabled(!busy);
-    refreshMeetingCards();
+    meetingsArea_->widget()->setEnabled(!busy);
+    refreshHeaderActions();
 }
 
 void MeetingControllerPane::moveMeeting(const QString& fromKey, const QString& toKey)
@@ -1393,15 +1424,8 @@ void MeetingControllerPane::onMeetingActivated(const QJsonObject& result)
 
     if (ManagedMeeting* meeting = findMeeting(key))
     {
-        // The runtime ID changes when Chrome rebuilds the tab strip.
-        meeting->tabRuntimeId = result.value("tabRuntimeId").toString();
-        const QString chromeName = result.value("tabName").toString();
-        if (!chromeName.isEmpty())
-        {
-            if (meeting->title.isEmpty() || meeting->title == meeting->chromeTabName)
-                meeting->title = chromeName;
-            meeting->chromeTabName = chromeName;
-        }
+        meeting->updateTabIdentity(result);
+        updateMeetingCard(key, *meeting);
         appendLog(QString("Switched Chrome to \"%1\".").arg(meeting->title));
         if (pin) {
             const auto hwnd = reinterpret_cast<HWND>(meeting->handle());
@@ -1422,14 +1446,15 @@ void MeetingControllerPane::applyMicrophoneResult(const QJsonObject& result, con
 {
     const QString key = result.value("requestKey").toString();
     ManagedMeeting* meeting = findMeeting(key);
+    if (meeting) {
+        meeting->applyObservation(result);
+        updateMeetingCard(key, *meeting);
+    }
 
     if (!result.value("ok").toBool())
     {
         const QString error = result.value("error").toString();
         appendLog(action + " failed: " + error);
-
-        if (meeting)
-            meeting->applyObservation(result);
 
         setMeetingBusy(false, action + " failed");
         QMessageBox::warning(this, action + " failed", error);
@@ -1437,11 +1462,6 @@ void MeetingControllerPane::applyMicrophoneResult(const QJsonObject& result, con
     }
 
     const QString state = result.value("state").toString();
-
-    if (meeting)
-    {
-        meeting->applyObservation(result);
-    }
 
     const QString title = meeting ? meeting->title : QString("meeting");
     const QString verb = result.value("changed").toBool()
@@ -1470,19 +1490,45 @@ void MeetingControllerPane::onMicrophoneSet(const QJsonObject& result)
 
 void MeetingControllerPane::requestMuteAll()
 {
+    runMeetingAction(Operation::Mute);
+}
+
+void MeetingControllerPane::runMeetingAction(Operation operation, const QString& key)
+{
     if (meetings_.isEmpty() || meetingBusy_ || pickupInProgress_)
         return;
 
+    QJsonArray targets;
+    QString message;
+    if (key.isEmpty()) {
+        for (int row : std::as_const(cardOrder_))
+            targets.append(meetings_.at(row).automationTarget());
+        message = operation == Operation::Mute ? tr("Mute All") : tr("Sound Off All");
+    } else {
+        const auto* meeting = findMeeting(key);
+        if (!meeting) return;
+        targets.append(meeting->automationTarget());
+        const auto action = operation == Operation::ReadSound ? tr("Checking site sound")
+            : operation == Operation::SoundOn ? tr("Unmute site") : tr("Mute site");
+        message = action + " · " + meeting->displayTitle();
+        // Chrome windows in one process can belong to different profiles.
+        // Read related tabs individually instead of copying a state across profiles.
+        if (operation != Operation::ReadSound) {
+            for (const auto& other : std::as_const(meetings_)) {
+                if (!mayShareSiteSound(*meeting, other)) continue;
+                auto check = other.automationTarget();
+                check.insert("readSoundOnly", true);
+                targets.append(check);
+            }
+        }
+    }
+    batchTargetKey_ = key;
     batchChanged_ = 0;
     batchAlready_ = 0;
     batchFailures_.clear();
-    const QString message = QString("Mute All · %1 meeting(s)").arg(meetings_.size());
     appendLog(message);
     setMeetingBusy(true, message);
-    QJsonArray targets;
-    for (int row : std::as_const(cardOrder_))
-        targets.append(meetings_.at(row).automationTarget());
-    batch_->start(MeetingBatch::Operation::Mute, targets);
+    batch_->start(operation, targets);
 }
 
 void MeetingControllerPane::onBatchMeetingFinished(const QJsonObject& result)
@@ -1490,24 +1536,46 @@ void MeetingControllerPane::onBatchMeetingFinished(const QJsonObject& result)
     const QString key = result.value("requestKey").toString();
     ManagedMeeting* meeting = findMeeting(key);
     const QString title = meeting ? meeting->title : QStringLiteral("Meeting");
-    const bool verified = result.value("ok").toBool() && result.value("verified").toBool()
-        && result.value("state").toString() == "muted";
+    const auto operation = batch_->operation();
+    const bool microphone = operation == Operation::Mute;
+    const bool readOnly = operation == Operation::ReadSound || (!batchTargetKey_.isEmpty() && key != batchTargetKey_);
+    const QString state = result.value(microphone ? "state" : "soundState").toString();
+    const QString wanted = microphone ? "muted" : operation == Operation::SoundOn ? "on" : "off";
+    const bool verified = result.value("ok").toBool() && result.value("verified").toBool() &&
+        (readOnly ? (state == "on" || state == "off") : state == wanted);
 
     if (meeting)
     {
         QJsonObject observation = result;
         observation.insert("ok", verified);
-        meeting->applyObservation(observation);
-        refreshBatchCard(key, *meeting);
+        if (microphone) {
+            meeting->applyObservation(observation);
+        } else {
+            meeting->applySiteSound(observation);
+            // A cancelled batch must not show an old value for a site we just changed.
+            if (!readOnly) {
+                const auto desired = operation == Operation::SoundOn ? Sound::On : Sound::Off;
+                for (auto& other : meetings_) {
+                    if (mayShareSiteSound(*meeting, other) && other.sound != desired &&
+                        other.sound != Sound::Unknown) {
+                        other.sound = Sound::Unknown;
+                        updateMeetingCard(other.key(), other);
+                    }
+                }
+            }
+        }
+        if (batchTargetKey_ == key) batchTargetKey_ = meeting->key();
+        updateMeetingCard(key, *meeting);
     }
     if (verified)
     {
         const bool changed = result.value("changed").toBool();
         if (changed)
             ++batchChanged_;
-        else
+        else if (!readOnly)
             ++batchAlready_;
-        appendLog(title + (changed ? " · muted" : " · already muted"));
+        const auto description = microphone ? tr("microphone muted") : tr("site sound %1").arg(state);
+        appendLog(title + " · " + description);
     }
     else
     {
@@ -1522,8 +1590,15 @@ void MeetingControllerPane::onBatchFinished(int skipped)
     batchRow_->hide();
     batchProgress_->hide();
     cancelRemaining_->hide();
-    QString summary = QString("Mute All · %1 muted, %2 already muted").arg(batchChanged_).arg(batchAlready_);
-    summary += QString(", %1 failed").arg(batchFailures_.size());
+    QString summary;
+    if (const auto* meeting = findMeeting(batchTargetKey_)) {
+        const auto state = meeting->sound == Sound::On ? tr("on") : meeting->sound == Sound::Off ? tr("off") : tr("unknown");
+        summary = tr("%1 · Site sound %2").arg(meeting->displayTitle(), state);
+    } else {
+        summary = (batch_->operation() == Operation::Mute ? tr("Mute All · %1 muted, %2 already muted")
+            : tr("Sound Off All · %1 off, %2 already off")).arg(batchChanged_).arg(batchAlready_);
+        summary += QString(", %1 failed").arg(batchFailures_.size());
+    }
     if (skipped > 0)
         summary += QString(", %1 skipped").arg(skipped);
     appendLog(summary);
