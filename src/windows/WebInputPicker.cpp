@@ -1,4 +1,5 @@
 #include "WebInputPicker.h"
+#include "WindowActivation.h"
 #include "WebInputValidation.h"
 
 #include <dwmapi.h>
@@ -260,44 +261,6 @@ constexpr DWORD kMessageSyncTimeoutMs = 500;
 constexpr DWORD kInsertConfirmTimeoutMs = 1200;
 constexpr DWORD kSubmitConfirmTimeoutMs = 1200;
 
-bool WindowIsActive(HWND root) {
-    const HWND foreground = ::GetForegroundWindow();
-    return foreground == root || ::GetAncestor(foreground, GA_ROOT) == root;
-}
-
-// The Send button can always raise the target: this app is the foreground
-// window then. A global hotkey only grants that for a moment, and waiting for
-// its keys to come up outlasts the grant. Attach the calling thread to whoever
-// currently holds the keyboard so SetForegroundWindow is allowed either way.
-bool ActivateWindow(HWND hwnd) {
-    if (!hwnd || !::IsWindow(hwnd)) return false;
-    if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
-    if (WindowIsActive(hwnd) || ::SetForegroundWindow(hwnd)) return true;
-
-    const HWND foreground = ::GetForegroundWindow();
-    const DWORD currentThread = ::GetCurrentThreadId();
-    const DWORD targetThread = ::GetWindowThreadProcessId(hwnd, nullptr);
-    const DWORD foregroundThread =
-        foreground ? ::GetWindowThreadProcessId(foreground, nullptr) : 0;
-
-    if (foregroundThread && foregroundThread != currentThread) {
-        ::AttachThreadInput(currentThread, foregroundThread, TRUE);
-    }
-    if (targetThread && targetThread != currentThread && targetThread != foregroundThread) {
-        ::AttachThreadInput(currentThread, targetThread, TRUE);
-    }
-
-    ::BringWindowToTop(hwnd);
-    const bool raised = ::SetForegroundWindow(hwnd) != FALSE || WindowIsActive(hwnd);
-
-    if (targetThread && targetThread != currentThread && targetThread != foregroundThread) {
-        ::AttachThreadInput(currentThread, targetThread, FALSE);
-    }
-    if (foregroundThread && foregroundThread != currentThread) {
-        ::AttachThreadInput(currentThread, foregroundThread, FALSE);
-    }
-    return raised;
-}
 
 template <typename Predicate>
 bool WaitUntil(Predicate ready, DWORD timeoutMs) {
@@ -740,6 +703,10 @@ struct PickerAutomation {
 
     bool SelectRetainedBrowserTab(bool& switched, std::wstring& error) {
         switched = false;
+        if (!window_activation::restore(selected.hwnd)) {
+            error = L"Windows could not restore the picked browser window.";
+            return false;
+        }
         if (!selected.browserTab) return true;
 
         ComPtr<IUnknown> unknown;
@@ -775,7 +742,7 @@ struct PickerAutomation {
 
     bool WaitForSelectedActive(std::wstring& error) {
         const HWND hwnd = selected.hwnd;
-        if (WaitUntil([hwnd] { return WindowIsActive(hwnd); }, kRaiseTimeoutMs)) return true;
+        if (WaitUntil([hwnd] { return window_activation::isForeground(hwnd); }, kRaiseTimeoutMs)) return true;
         error = L"Windows would not activate the picked window. Bring it forward and try again.";
         return false;
     }
@@ -948,7 +915,7 @@ struct PickerAutomation {
         bool switchedTab = false;
         if (!SelectRetainedBrowserTab(switchedTab, error)) return false;
 
-        ActivateWindow(selected.hwnd);
+        window_activation::bringToFront(selected.hwnd);
 
         // A tab that was just brought forward still has to lay itself out
         // before its input is where the pick recorded it.
@@ -985,7 +952,10 @@ struct PickerAutomation {
 
         bool switchedTab = false;
         if (!SelectRetainedBrowserTab(switchedTab, error)) return false;
-        if (!ActivateWindow(selected.hwnd) || !WaitForSelectedActive(error)) return false;
+        if (!window_activation::bringToFront(selected.hwnd)) {
+            error = L"Windows could not bring the picked tab's window to the foreground.";
+            return false;
+        }
 
         if (switchedTab) {
             WaitForMessagesProcessed(selected.hwnd);
@@ -1035,7 +1005,7 @@ struct PickerAutomation {
             return WebInputSendResult::Failed;
         }
         WaitForMessagesProcessed(selected.hwnd);
-        if (!WindowIsActive(selected.hwnd)) {
+        if (!window_activation::isForeground(selected.hwnd)) {
             message = L"The picked window lost focus while the caption was being delivered. "
                       L"Check it before retrying.";
             return WebInputSendResult::Failed;
@@ -1362,7 +1332,7 @@ void WebInputPicker::RaiseSelectedWindow() {
     const HWND target = m_impl->snapshot.selectedWindow;
     if (!target || !::IsWindow(target)) return;
     // Called from the hotkey handler while Windows still grants this process
-    // the right to raise another window. Send later uses ActivateWindow, which
+    // the right to raise another window. Send later uses bringToFront, which
     // can attach threads if that grant has expired.
     if (::IsIconic(target)) ::ShowWindow(target, SW_RESTORE);
     ::SetForegroundWindow(target);

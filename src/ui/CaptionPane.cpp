@@ -24,6 +24,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -39,9 +40,20 @@
 #include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <utility>
 
 namespace {
+class FormattingComboBox final : public QComboBox {
+public:
+    explicit FormattingComboBox(QWidget* parent) : QComboBox(parent) {
+        setFocusPolicy(Qt::StrongFocus);
+    }
+
+protected:
+    void wheelEvent(QWheelEvent* event) override { event->ignore(); }
+};
+
 class PingDividerButton final : public QToolButton {
 public:
     PingDividerButton(QVBoxLayout* sidebar, QWidget* targets, PingStatusPanel* panel)
@@ -171,6 +183,9 @@ CaptionPane::CaptionPane(QWidget* targetSidebar, QWidget* parent,
         m_view->Present();
         MaybeCopyRealtime();
     });
+    m_selectionCopyTimer.setSingleShot(true);
+    m_selectionCopyTimer.setInterval(150);
+    connect(&m_selectionCopyTimer, &QTimer::timeout, this, [this] { CopySelection(true); });
     connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
         if (m_settings.theme == UiTheme::System) ApplyTheme();
     });
@@ -216,6 +231,11 @@ void CaptionPane::createControls() {
     targetScroll->setWidget(m_targets);
     sideLayout->addWidget(targetScroll, 3);
     auto* pingPanel = new PingStatusPanel(sidebar);
+    connect(pingPanel, &PingStatusPanel::warningChanged, this, [this](bool warning) {
+        m_pingWarning = warning;
+        ApplyTheme();
+        emit pingWarningChanged(warning);
+    });
     auto* pingToggle = new PingDividerButton(sideLayout, targetScroll, pingPanel);
     sideLayout->addWidget(pingToggle);
     sideLayout->addWidget(pingPanel, 1);
@@ -259,6 +279,12 @@ void CaptionPane::createControls() {
     m_pressEnterCheck->setObjectName("pressEnter");
     m_pressEnterCheck->setMinimumWidth(96);
     sending->addWidget(m_pressEnterCheck, 0, Qt::AlignTop);
+    m_autoCopyCheck = new QCheckBox(tr("Auto Copy"), toolbar);
+    m_autoCopyCheck->setObjectName("autoCopyToClipboard");
+    m_autoCopyCheck->setAccessibleName(tr("Auto Copy to clipboard"));
+    m_autoCopyCheck->setToolTip(tr("Allow captions to be copied to the clipboard automatically."));
+    m_autoCopyCheck->setChecked(m_settings.autoCopyToClipboard);
+    sending->addWidget(m_autoCopyCheck, 0, Qt::AlignTop);
     auto* playback = new QHBoxLayout;
     playback->setSpacing(6);
     m_toolbarGroups->addLayout(playback);
@@ -285,6 +311,16 @@ void CaptionPane::createControls() {
     connect(m_rows, &QSplitter::splitterMoved, this, [this] { m_settings.bottomPanelHeight = m_rows->sizes().last(); });
     connect(send, &QPushButton::clicked, this, &CaptionPane::OnSend);
     connect(m_pressEnterCheck, &QCheckBox::toggled, this, [this](bool checked) { m_settings.pressEnter = checked; });
+    connect(m_autoCopyCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        m_settings.autoCopyToClipboard = checked;
+        if (!checked) {
+            m_selectionCopyTimer.stop();
+            m_copiedSelection.clear();
+        } else if (m_settings.copySelectedCaptions && m_view->HasCommittedSelection()) {
+            CopySelection();
+        }
+        if (m_initialized) m_settings.Save();
+    });
     connect(save, &QToolButton::clicked, this, &CaptionPane::OnSave);
     connect(clear, &QToolButton::clicked, this, &CaptionPane::OnClear);
     connect(settings, &QToolButton::clicked, this, &CaptionPane::OnSettings);
@@ -296,6 +332,9 @@ void CaptionPane::createControls() {
         SetStatus(L"Drag this button onto a browser tab that contains an editable field.");
     });
     connect(m_view, &CaptionView::copyRequested, this, &CaptionPane::OnCopy);
+    connect(m_view, &CaptionView::selectionCommitted, this, [this] {
+        if (m_settings.autoCopyToClipboard && m_settings.copySelectedCaptions) CopySelection();
+    });
     for (auto* box : {m_fontCombo, m_sizeCombo, m_spacingCombo}) {
         connect(box, &QComboBox::currentIndexChanged, this, [this] {
             if (!m_initialized) return;
@@ -316,7 +355,7 @@ QWidget* CaptionPane::createFormattingBar() {
     row->setSpacing(6);
     const auto combo = [&](const char* name, const QString& label, const QString& accessibleName) {
         auto* title = new QLabel(label, bar);
-        auto* box = new QComboBox(bar);
+        auto* box = new FormattingComboBox(bar);
         box->setObjectName(name);
         box->setAccessibleName(accessibleName);
         box->setToolTip(accessibleName);
@@ -390,6 +429,7 @@ bool CaptionPane::initialize(const Settings& settings) {
     m_frame = reinterpret_cast<HWND>(window()->winId());
     if (!m_frame) return false;
     m_pressEnterCheck->setChecked(settings.pressEnter);
+    m_autoCopyCheck->setChecked(settings.autoCopyToClipboard);
     selectValue(m_fontCombo, QString::fromStdWString(settings.fontFamily));
     selectValue(m_sizeCombo, QString::number(settings.fontSizePt));
     selectValue(m_spacingCombo, QString::number(settings.lineSpacing));
@@ -439,7 +479,7 @@ void CaptionPane::restoreToolbarHeight() {
 }
 
 void CaptionPane::ApplyTheme() {
-    app_theme::apply(m_settings.theme);
+    app_theme::apply(m_settings.theme, nullptr, m_pingWarning);
 }
 
 void CaptionPane::ApplyTypography() {
@@ -720,10 +760,17 @@ void CaptionPane::UpdateListeningButton() {
 void CaptionPane::OnSettings() {
     const auto previous = m_settings.captionSource;
     const auto previousOutput = m_settings.outputDeviceId;
+    const bool wasCopyingSelection = m_settings.copySelectedCaptions;
     UnregisterHotkeys();
     const bool accepted = ShowSettingsDialog(window(), m_settings, *m_audio);
     UpdateHotkeyRegistration();
     if (!accepted) return;
+    if (!m_settings.autoCopyToClipboard || !m_settings.copySelectedCaptions) {
+        m_selectionCopyTimer.stop();
+        m_copiedSelection.clear();
+    } else if (!wasCopyingSelection && previous == m_settings.captionSource && m_view->HasCommittedSelection()) {
+        CopySelection();
+    }
     if (m_settings.outputDeviceId != previousOutput)
         emit outputDeviceSelected(QString::fromStdWString(m_settings.outputDeviceId));
     m_windowsTop.configure(m_settings.windowsTop);
@@ -748,13 +795,51 @@ void CaptionPane::OnSettings() {
 
 void CaptionPane::OnCopy() {
     if (m_view->Empty()) { SetStatus(L"Nothing to copy yet."); return; }
-    const bool selection = m_view->HasSelection();
-    qApp->clipboard()->setText(QString::fromStdWString(selection ? m_view->SelectedText() : m_view->FullText()));
-    SetStatus(selection ? L"Selection copied to the clipboard." : L"Whole transcript copied to the clipboard.");
+    if (m_view->HasSelection()) {
+        CopySelection();
+        return;
+    }
+    qApp->clipboard()->setText(QString::fromStdWString(m_view->FullText()));
+    SetStatus(L"Whole transcript copied to the clipboard.");
+}
+
+void CaptionPane::CopySelection(bool followRevision) {
+    if (followRevision && (!m_settings.copySelectedCaptions || !m_view->HasCommittedSelection() || !m_copiedSelection))
+        return;
+
+    const auto text = QString::fromStdWString(m_view->SelectedText());
+    if (text.isEmpty()) return;
+    auto* clipboard = qApp->clipboard();
+    // Qt returns the original MIME object while it owns this clipboard item.
+    // A new copy in any app takes precedence, even if its text is identical.
+    const bool stillCopied = m_copiedSelection && clipboard->mimeData() == m_copiedSelection.data();
+    if (followRevision && !stillCopied) {
+        m_copiedSelection.clear();
+        return;
+    }
+    if (!stillCopied || m_copiedSelection->text() != text) {
+        auto* item = new QMimeData;
+        item->setText(text);
+        m_copiedSelection = item;
+        clipboard->setMimeData(item);
+        if (!m_copiedSelection || clipboard->mimeData() != m_copiedSelection.data()) {
+            m_copiedSelection.clear();
+            SetStatus(L"Clipboard unavailable. Press Ctrl+C to copy the selection again.");
+            return;
+        }
+    }
+    if (!followRevision) SetStatus(L"Selection copied to the clipboard.");
 }
 
 void CaptionPane::MaybeCopyRealtime() {
-    if (!m_settings.copyRealtime || ::GetForegroundWindow() != m_frame || m_view->HasSelection()) return;
+    if (!m_settings.autoCopyToClipboard) return;
+    if (m_view->HasSelection()) {
+        if (m_settings.copySelectedCaptions && m_view->HasCommittedSelection() && m_copiedSelection &&
+            !m_selectionCopyTimer.isActive())
+            m_selectionCopyTimer.start();
+        return;
+    }
+    if (!m_settings.copyRealtime || ::GetForegroundWindow() != m_frame) return;
     if (m_realtimeCopy.isValid() && m_realtimeCopy.elapsed() < 600) return;
     m_realtimeCopy.start();
     qApp->clipboard()->setText(QString::fromStdWString(m_view->FullText()));

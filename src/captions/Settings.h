@@ -45,6 +45,8 @@ struct Settings {
     int          fontSizePt   = 12;
     double       lineSpacing  = 1.3;
     bool         pressEnter   = true;
+    bool         autoCopyToClipboard = true;
+    bool         copySelectedCaptions = true;
     bool         copyRealtime = false;
     bool         compactView  = false;
     bool         alwaysOnTop  = false;

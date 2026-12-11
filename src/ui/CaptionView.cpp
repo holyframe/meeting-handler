@@ -320,9 +320,15 @@ void CaptionView::OrderedSelection(TextPos* start, TextPos* end) const {
 
 void CaptionView::ResetSelection() {
     m_selectionValid = false;
+    m_selectionCommitted = false;
     m_lineSelectionActive = false;
     m_selectionAnchor = TextPos{};
     m_selectionCaret = TextPos{};
+}
+
+void CaptionView::CommitSelection() {
+    m_selectionCommitted = HasSelection();
+    if (m_selectionCommitted) emit selectionCommitted();
 }
 
 void CaptionView::ClearSelection() {
@@ -461,6 +467,7 @@ void CaptionView::SelectAll() {
     m_lineSelectionActive = true;
     m_lineDragOrigin = m_lineOffset;
     viewport()->update();
+    CommitSelection();
 }
 
 std::wstring CaptionView::SelectedText() const {
@@ -501,6 +508,7 @@ void CaptionView::mousePressEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return QAbstractScrollArea::mousePressEvent(event);
     setFocus(Qt::MouseFocusReason);
     if (m_lines.empty()) return;
+    m_selectionCommitted = false;
     m_dragPoint = event->position().toPoint();
     const bool extend = event->modifiers().testFlag(Qt::ShiftModifier) && m_selectionValid;
     if (m_dragPoint.x() < gutter) {
@@ -555,8 +563,12 @@ void CaptionView::autoScroll() {
 
 void CaptionView::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
+        if (m_dragKind == DragKind::None) return;
+        const auto point = event->position().toPoint();
+        if (point != m_dragPoint) updateDrag(point);
         m_dragKind = DragKind::None;
         m_autoScroll.stop();
+        CommitSelection();
     } else {
         QAbstractScrollArea::mouseReleaseEvent(event);
     }
@@ -572,8 +584,10 @@ void CaptionView::mouseDoubleClickEvent(QMouseEvent* event) {
     } else {
         bool inside = false;
         const auto position = positionAt(point, &inside);
-        if (inside) SelectWordAt(position);
+        if (!inside) return;
+        SelectWordAt(position);
     }
+    CommitSelection();
 }
 
 bool CaptionView::viewportEvent(QEvent* event) {

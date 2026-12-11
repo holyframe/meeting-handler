@@ -17,6 +17,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <propkey.h>
+#include <wrl/client.h>
 
 namespace
 {
@@ -36,6 +40,7 @@ using NtQueryInformationProcessFn = LONG(WINAPI*)(
 
 struct EnumContext
 {
+    DWORD processId = 0;
     QJsonArray windows;
     QHash<DWORD, QString> commandLines;
     QHash<QString, QJsonObject> profileInfoCache;
@@ -225,7 +230,7 @@ BOOL CALLBACK enumWindowsCallback(HWND hwnd, LPARAM parameter)
     DWORD processId = 0;
     GetWindowThreadProcessId(hwnd, &processId);
 
-    if (processId == 0)
+    if (processId == 0 || (context->processId && processId != context->processId))
         return TRUE;
 
     const QString imagePath = readProcessImagePath(processId);
@@ -260,15 +265,31 @@ BOOL CALLBACK enumWindowsCallback(HWND hwnd, LPARAM parameter)
     item.insert("imagePath", imagePath);
     item.insert("profileName", profileName);
     item.insert("profileKey", userDataDir + "/" + profileDirectory);
+    item.insert("windowProfile", ChromeWindowEnumerator::windowProfile(hwnd));
 
     context->windows.append(item);
     return TRUE;
 }
 }
 
-QJsonArray ChromeWindowEnumerator::enumerateVisibleChromeWindows()
+QString ChromeWindowEnumerator::windowProfile(HWND window)
+{
+    // A Chrome process can own windows for several profiles. Chrome sets the
+    // taskbar AppUserModelID per window, independently of the process command line.
+    Microsoft::WRL::ComPtr<IPropertyStore> properties;
+    if (FAILED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(properties.GetAddressOf())))) return {};
+    PROPVARIANT value{};
+    QString id;
+    if (SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &value)) && value.vt == VT_LPWSTR)
+        id = QString::fromWCharArray(value.pwszVal);
+    PropVariantClear(&value);
+    return id;
+}
+
+QJsonArray ChromeWindowEnumerator::enumerateVisibleChromeWindows(DWORD processId)
 {
     EnumContext context;
+    context.processId = processId;
     EnumWindows(enumWindowsCallback, reinterpret_cast<LPARAM>(&context));
     return context.windows;
 }

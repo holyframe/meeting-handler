@@ -25,19 +25,10 @@ public slots:
     void scanChromeWindows();
     void inspectWindow(quintptr hwndValue);
     void listChromeTabs();
-    void activateMeeting(quintptr hwndValue,
-                         const QString& tabRuntimeId,
-                         const QString& tabName,
-                         const QString& requestKey);
-    void readMicrophone(quintptr hwndValue,
-                        const QString& tabRuntimeId,
-                        const QString& tabName,
-                        const QString& requestKey);
-    void setMicrophoneMuted(quintptr hwndValue,
-                            const QString& tabRuntimeId,
-                            const QString& tabName,
-                            bool muted,
-                            const QString& requestKey);
+    void activateMeeting(const QJsonObject& target);
+    void closeMeetingTab(const QJsonObject& target);
+    void readMicrophone(const QJsonObject& target);
+    void setMicrophoneMuted(const QJsonObject& target, bool muted);
     void prepareImportedMeetings(const QJsonArray& targets);
     void shutdown();
 
@@ -47,6 +38,7 @@ signals:
     void inspectionFinished(const QJsonObject& result);
     void chromeTabsListed(const QJsonObject& result);
     void meetingActivated(const QJsonObject& result);
+    void meetingTabClosed(const QJsonObject& result);
     void microphoneRead(const QJsonObject& result);
     void microphoneSet(const QJsonObject& result);
     void importedMeetingsPrepared(const QJsonArray& results);

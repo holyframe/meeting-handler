@@ -24,12 +24,14 @@ public:
     std::wstring FullText() const;
     bool Empty() const { return m_lines.empty(); }
     bool HasSelection() const;
+    bool HasCommittedSelection() const { return m_selectionCommitted && HasSelection(); }
     std::wstring SelectedText() const;
     void SelectAll();
     void ClearSelection();
 
 signals:
     void copyRequested();
+    void selectionCommitted();
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -73,6 +75,7 @@ private:
     bool  ShouldFollowBottom() const;
     void  OrderedSelection(TextPos* start, TextPos* end) const;
     void  ResetSelection();
+    void  CommitSelection();
     void  ClampSelection();
     void  GrowSelectionEndIfNeeded(bool wasAtEnd);
     void  MoveSelectionTo(const TextPos& caret, bool keepAnchor);
@@ -94,6 +97,7 @@ private:
     TextPos  m_selectionAnchor;
     TextPos  m_selectionCaret;
     bool     m_selectionValid = false;
+    bool     m_selectionCommitted = false;
     DragKind m_dragKind = DragKind::None;
     size_t   m_lineDragOrigin = 0;
     bool     m_lineSelectionActive = false;

@@ -1,8 +1,9 @@
 #include "ZoomMeetingController.h"
 
-#include "windows/ActiveTabPicker.h"
+#include "ChromeMeetingTab.h"
 #include "windows/UiaSupport.h"
 
+#include <QDeadlineTimer>
 #include <QThread>
 
 #include <OleAuto.h>
@@ -15,7 +16,6 @@ namespace
 // than read once.
 constexpr int kVerifyAttempts = 15;
 constexpr int kVerifyIntervalMs = 200;
-constexpr int kSelectSettleMs = 250;
 
 QJsonObject failure(const QString& error)
 {
@@ -55,7 +55,7 @@ Microphone classifyButton(const QString& name)
     if (text.isEmpty())
         return Microphone::Unknown;
 
-    if (text.startsWith("unmute"))
+    if (text.startsWith("unmute") && !text.startsWith("unmute all"))
         return Microphone::Muted;
 
     // "Mute All" in the participants panel acts on everyone else.
@@ -111,77 +111,6 @@ ZoomMeetingController::ZoomMeetingController(IUIAutomation* automation)
     automation_ = automation;
 }
 
-ComPtr<IUIAutomationElement> ZoomMeetingController::rootOf(HWND hwnd) const
-{
-    ComPtr<IUIAutomationElement> root;
-
-    if (automation_ && IsWindow(hwnd))
-        automation_->ElementFromHandle(hwnd, root.GetAddressOf());
-
-    return root;
-}
-
-ComPtr<IUIAutomationElement> ZoomMeetingController::findTab(
-    const uia::BrowserUi& ui,
-    const QString& tabRuntimeId,
-    const QString& tabName)
-{
-    for (const auto& item : ui.tabItems)
-    {
-        if (!tabRuntimeId.isEmpty() && uia::readRuntimeId(item.Get()) == tabRuntimeId)
-            return item;
-    }
-
-    const QString title = ActiveTabPicker::pageTitle(tabName);
-    if (title.isEmpty())
-        return {};
-
-    // Chrome rebuilds tab elements when tabs are dragged or reordered, so the
-    // runtime ID can go stale while the tab is still open.
-    ComPtr<IUIAutomationElement> titleMatch;
-    for (const auto& item : ui.tabItems)
-    {
-        if (ActiveTabPicker::pageTitle(uia::readStringProperty(item.Get(), UIA_NamePropertyId)) == title)
-        {
-            if (titleMatch)
-                return {}; // Duplicate titles cannot identify a meeting safely.
-            titleMatch = item;
-        }
-    }
-    return titleMatch;
-}
-
-bool ZoomMeetingController::selectTab(IUIAutomationElement* tab)
-{
-    if (uia::readBooleanProperty(tab, UIA_SelectionItemIsSelectedPropertyId))
-        return true;
-    ComPtr<IUIAutomationSelectionItemPattern> selection;
-    if (FAILED(tab->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_PPV_ARGS(selection.GetAddressOf())))
-        || !selection || FAILED(selection->Select()))
-        return false;
-    QThread::msleep(kSelectSettleMs);
-    return uia::readBooleanProperty(tab, UIA_SelectionItemIsSelectedPropertyId);
-}
-
-ComPtr<IUIAutomationElement> ZoomMeetingController::findLiveDocument(HWND hwnd) const
-{
-    ComPtr<IUIAutomationElement> root = rootOf(hwnd);
-    if (!root)
-        return {};
-
-    ComPtr<IUIAutomationTreeWalker> walker;
-    if (FAILED(automation_->get_ControlViewWalker(walker.GetAddressOf())) || !walker)
-        return {};
-
-    const uia::BrowserUi ui = uia::scanBrowserUi(walker.Get(), root.Get());
-
-    for (const auto& document : ui.documents)
-    {
-        if (!uia::readBooleanProperty(document.Get(), UIA_IsOffscreenPropertyId))
-            return document;
-    }
-    return {};
-}
 
 ComPtr<IUIAutomationElement> ZoomMeetingController::findMicrophoneButton(
     IUIAutomationElement* document) const
@@ -217,6 +146,8 @@ ComPtr<IUIAutomationElement> ZoomMeetingController::findMicrophoneButton(
         if (FAILED(buttons->GetElement(index, button.GetAddressOf())) || !button)
             continue;
 
+        if (uia::readBooleanProperty(button.Get(), UIA_IsOffscreenPropertyId) ||
+            !uia::readBooleanProperty(button.Get(), UIA_IsEnabledPropertyId)) continue;
         const QString name = uia::readStringProperty(button.Get(), UIA_NamePropertyId);
         if (classifyButton(name) == Microphone::Unknown)
             continue;
@@ -232,192 +163,61 @@ ComPtr<IUIAutomationElement> ZoomMeetingController::findMicrophoneButton(
     return best;
 }
 
-QJsonObject ZoomMeetingController::readMicrophoneInWindow(HWND hwnd) const
+QJsonObject ZoomMeetingController::activateTab(const ManagedMeeting& meeting) const
 {
-    ComPtr<IUIAutomationElement> document = findLiveDocument(hwnd);
-    if (!document)
-    {
-        return failure(
-            "The page content of that tab is not available through UI Automation.");
-    }
+    ChromeMeetingTab tab(automation_.Get());
+    QString error;
+    const bool active = tab.open(meeting, true, error);
+    return tab.withIdentity(active ? QJsonObject{{"ok", true}} : failure(error));
+}
 
-    ComPtr<IUIAutomationElement> button = findMicrophoneButton(document.Get());
-    if (!button)
-    {
-        return failure(
-            "No microphone control was found on that page. Open the meeting tab and "
-            "make sure the Zoom toolbar is visible.");
-    }
-
-    const QString name = uia::readStringProperty(button.Get(), UIA_NamePropertyId);
-
-    return QJsonObject{
-        {"ok", true},
-        {"state", microphoneName(classifyButton(name))},
-        {"controlName", name}
+QJsonObject ZoomMeetingController::microphone(const ManagedMeeting& meeting, std::optional<bool> muted,
+                                              bool bringToFront) const
+{
+    ChromeMeetingTab tab(automation_.Get());
+    QString error;
+    if (!tab.open(meeting, bringToFront, error)) return tab.withIdentity(failure(error));
+    const auto result = [&](QJsonObject observation) {
+        observation.insert("activated", true);
+        return tab.withIdentity(observation);
     };
-}
-
-QJsonObject ZoomMeetingController::activateTab(
-    quintptr hwndValue,
-    const QString& tabRuntimeId,
-    const QString& tabName,
-    bool bringToFront) const
-{
-    if (!automation_)
-        return failure("UI Automation is not initialized.");
-
-    HWND hwnd = reinterpret_cast<HWND>(hwndValue);
-    if (!IsWindow(hwnd))
-        return failure("That Chrome window is no longer open.");
-
-    ComPtr<IUIAutomationElement> root = rootOf(hwnd);
-    if (!root)
-        return failure("The Chrome window could not be read through UI Automation.");
-
-    ComPtr<IUIAutomationTreeWalker> walker;
-    automation_->get_ControlViewWalker(walker.GetAddressOf());
-    const auto tab = findTab(uia::scanBrowserUi(walker.Get(), root.Get()), tabRuntimeId, tabName);
-    if (!tab)
-        return failure("That tab is no longer open in its Chrome window.");
-
-    if (!selectTab(tab.Get()))
-        return failure("The tab did not become the selected tab in its window.");
-
-    if (bringToFront)
-    {
-        if (IsIconic(hwnd))
-            ShowWindow(hwnd, SW_RESTORE);
-
-        SetForegroundWindow(hwnd);
-    }
-
-    return QJsonObject{
-        {"ok", true},
-        {"tabRuntimeId", uia::readRuntimeId(tab.Get())},
-        {"tabName", uia::readStringProperty(tab.Get(), UIA_NamePropertyId)}
+    const auto buttonInMeeting = [&]() -> ComPtr<IUIAutomationElement> {
+        ComPtr<IUIAutomationElement> document;
+        if (!tab.current(&document) || !document) return {};
+        return findMicrophoneButton(document.Get());
     };
-}
-
-QJsonObject ZoomMeetingController::activateAndReadMicrophone(
-    quintptr hwndValue,
-    const QString& tabRuntimeId,
-    const QString& tabName) const
-{
-    const QJsonObject activation =
-        activateTab(hwndValue, tabRuntimeId, tabName, true);
-
-    if (!activation.value("ok").toBool())
-        return activation;
-
-    QJsonObject result = readMicrophoneInWindow(reinterpret_cast<HWND>(hwndValue));
-    result.insert("activated", true);
-    result.insert("tabRuntimeId", activation.value("tabRuntimeId"));
-    result.insert("tabName", activation.value("tabName"));
-    return result;
-}
-
-QJsonObject ZoomMeetingController::readMicrophone(
-    quintptr hwndValue,
-    const QString& tabRuntimeId,
-    const QString& tabName) const
-{
-    // Chrome only renders the selected tab, so the meeting has to be on screen
-    // in its own window before its controls can be read.
-    const QJsonObject activation =
-        activateTab(hwndValue, tabRuntimeId, tabName, false);
-
-    if (!activation.value("ok").toBool())
-        return activation;
-
-    QJsonObject result = readMicrophoneInWindow(reinterpret_cast<HWND>(hwndValue));
-    if (result.value("ok").toBool())
-        result.insert("tabRuntimeId", activation.value("tabRuntimeId"));
-
-    return result;
-}
-
-QJsonObject ZoomMeetingController::setMicrophoneMuted(
-    quintptr hwndValue,
-    const QString& tabRuntimeId,
-    const QString& tabName,
-    bool muted) const
-{
-    const QJsonObject activation =
-        activateTab(hwndValue, tabRuntimeId, tabName, false);
-
-    if (!activation.value("ok").toBool())
-        return activation;
-
-    HWND hwnd = reinterpret_cast<HWND>(hwndValue);
-    const QString wanted = muted ? "muted" : "unmuted";
-
-    const QJsonObject before = readMicrophoneInWindow(hwnd);
-    if (!before.value("ok").toBool())
-        return before;
-
-    const QString current = before.value("state").toString();
-
-    if (current == "audioNotConnected")
-    {
-        return failure(
-            "That meeting has not joined audio yet, so its microphone cannot be "
-            "changed. Join audio in Zoom first.");
+    // Chrome can confirm the selected URL before it exposes the page toolbar.
+    QDeadlineTimer toolbarDeadline(1800);
+    auto button = buttonInMeeting();
+    // An occluded Chrome window may expose only its tab strip. A passive
+    // operation restores the original foreground window when its visit ends.
+    if (!button && !bringToFront) tab.bringToFront();
+    while (!button && !toolbarDeadline.hasExpired()) {
+        QThread::msleep(100);
+        button = buttonInMeeting();
     }
-
-    if (current == "unknown")
-    {
-        return failure(
-            "The microphone control was found but its state could not be read, so "
-            "nothing was changed.");
-    }
-
-    if (current == wanted)
-    {
-        QJsonObject result = before;
-        result.insert("changed", false);
-        result.insert("verified", true);
-        result.insert("tabRuntimeId", activation.value("tabRuntimeId"));
-        return result;
-    }
-
-    ComPtr<IUIAutomationElement> document = findLiveDocument(hwnd);
-    ComPtr<IUIAutomationElement> button =
-        document ? findMicrophoneButton(document.Get()) : nullptr;
-
-    if (!button || !invokeElement(button.Get()))
-    {
-        return failure(
-            "The microphone control does not support being activated through UI "
-            "Automation, so nothing was changed.");
-    }
-
-    for (int attempt = 0; attempt < kVerifyAttempts; ++attempt)
-    {
+    if (!button) return result(failure("The meeting's microphone control could not be read. Check the Zoom toolbar."));
+    auto name = uia::readStringProperty(button.Get(), UIA_NamePropertyId);
+    auto state = classifyButton(name);
+    if (!muted) return result({{"ok", state != Microphone::Unknown}, {"state", microphoneName(state)}, {"controlName", name}});
+    const auto wanted = *muted ? Microphone::Muted : Microphone::Unmuted;
+    if (!tab.current()) return result(failure("The selected Chrome meeting changed before the microphone action."));
+    // Zoom can rerender its toolbar or change mute state while Chrome is being raised.
+    name = uia::readStringProperty(button.Get(), UIA_NamePropertyId);
+    state = classifyButton(name);
+    if (state == wanted) return result({{"ok", true}, {"verified", true}, {"changed", false},
+                                        {"state", microphoneName(state)}, {"controlName", name}});
+    if (state == Microphone::AudioNotConnected) return result(failure("Join audio in Zoom before changing its microphone."));
+    if (state == Microphone::Unknown || !invokeElement(button.Get()))
+        return result(failure("Chrome could not activate the meeting's microphone control."));
+    for (int attempt = 0; attempt < kVerifyAttempts; ++attempt) {
         QThread::msleep(kVerifyIntervalMs);
-
-        const QJsonObject after = readMicrophoneInWindow(hwnd);
-        if (!after.value("ok").toBool())
-            continue;
-
-        if (after.value("state").toString() == wanted)
-        {
-            QJsonObject result = after;
-            result.insert("changed", true);
-            result.insert("verified", true);
-            result.insert("tabRuntimeId", activation.value("tabRuntimeId"));
-            return result;
-        }
+        button = buttonInMeeting();
+        if (!button) continue;
+        name = uia::readStringProperty(button.Get(), UIA_NamePropertyId);
+        if (classifyButton(name) == wanted)
+            return result({{"ok", true}, {"changed", true}, {"verified", true},
+                           {"state", microphoneName(wanted)}, {"controlName", name}});
     }
-
-    const QJsonObject unverified = readMicrophoneInWindow(hwnd);
-
-    QJsonObject result = failure(
-        "The microphone control was activated but Zoom did not report the new "
-        "state, so the result is unverified.");
-    result.insert("state", unverified.value("ok").toBool()
-        ? unverified.value("state")
-        : QJsonValue("unknown"));
-    result.insert("verified", false);
-    return result;
+    return result(failure("The microphone action was sent, but the target meeting did not confirm its new state."));
 }

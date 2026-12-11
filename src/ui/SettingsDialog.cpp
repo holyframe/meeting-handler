@@ -263,6 +263,7 @@ void addWindowsTop(QTabWidget* tabs, WindowsTopSettings& top, QList<ShortcutBind
 
 bool ShowSettingsDialog(QWidget* owner, Settings& settings, WindowsAudioLevels& audio) {
     WindowsTopSettings top = settings.windowsTop;
+    bool copySelectedCaptions = settings.copySelectedCaptions;
     QDialog dialog(owner);
     dialog.setObjectName("captionSettings");
     dialog.setWindowTitle(QObject::tr("Settings"));
@@ -276,6 +277,7 @@ bool ShowSettingsDialog(QWidget* owner, Settings& settings, WindowsAudioLevels& 
     source->setCurrentIndex(settings.captionSource == CaptionSourcePreference::ChromeLiveCaption ? 1 : 0);
     form->addRow(QObject::tr("Caption source"), source);
     form->addRow(QString(), new QLabel(QObject::tr("Choose which live-caption window this app reads.")));
+    addOption(form, QObject::tr("Automatically copy highlighted captions"), "copySelectedCaptions", copySelectedCaptions);
     auto* theme = new QComboBox(&dialog);
     theme->setObjectName("captionTheme");
     theme->addItems({QObject::tr("Dark"), QObject::tr("Light"), QObject::tr("System")});
@@ -375,6 +377,7 @@ bool ShowSettingsDialog(QWidget* owner, Settings& settings, WindowsAudioLevels& 
     if (dialog.exec() != QDialog::Accepted) return false;
     for (const auto& binding : bindings) *binding.value = {binding.edit->modifiers, binding.edit->key};
     settings.windowsTop = top;
+    settings.copySelectedCaptions = copySelectedCaptions;
     settings.captionSource = source->currentIndex() == 1 ? CaptionSourcePreference::ChromeLiveCaption
                                                         : CaptionSourcePreference::WindowsLiveCaptions;
     settings.theme = static_cast<UiTheme>(theme->currentIndex());

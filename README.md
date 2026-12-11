@@ -4,6 +4,8 @@ Meeting Handler is a C++20 Windows app. Its Qt Widgets window has three resizabl
 
 Font, size, and line spacing sit above the transcript. In **Settings → General → Sound output**, choose the speakers or headphones you want to control, or select **Windows default** to follow the system playback device. Below the transcript, the speaker icon mutes or unmutes that output, the slider adjusts its volume, and the bar shows its playback activity. Meeting Handler remembers a selected device when you disconnect and reconnect it.
 
+Use **Auto Copy** next to **Press Enter** on the transcript toolbar to turn automatic clipboard updates on or off. Meeting Handler remembers your choice. With **Settings → General → Automatically copy highlighted captions** enabled, highlighting transcript text copies it to the Windows clipboard. Corrections and new words inside the highlight update the copy. Copying something else pauses those updates. Select the captions again to resume. **Ctrl+C** in the transcript also works when Auto Copy is off.
+
 While the main window is focused, press **Up** or **Down** to adjust the selected output's volume by one step. Hold a key to repeat. Text fields, lists, sliders, and menus keep their arrow-key navigation. The shortcut is enabled by default and can be turned off in **Settings → General → Use Up and Down arrows for speaker volume**.
 
 Settings opens on **General** for caption, speaker volume, and save preferences. The next three tabs configure global shortcuts for the foreground window. All four window shortcuts start unassigned.
@@ -52,6 +54,8 @@ Caption preferences use `LiveCaptionView.ini` beside the executable. The default
 
 **Pick up meeting tabs** lists Zoom meeting and join pages in Chrome, grouped by profile. When Chrome hides a tab's address, the picker recognizes standard Zoom meeting and webinar titles. Showing a tab in Chrome before opening the picker lets it identify a meeting with a custom title.
 
-The controller keeps imported meeting tabs in memory for the session. Each card has independent controls for Zoom's microphone and Chrome's site sound. **Sound Off** chooses **Mute site**, and **Sound On** chooses **Unmute site**. The speaker button in the Meetings header turns sound off for all imported meetings. Chrome remembers site mute settings and applies them to other tabs for that site in the same profile. Your microphone can still be live while site sound is off.
+The controller keeps imported meeting tabs in memory for the session. Using a card's microphone or sound button checks only that meeting. The **Mute All** and **Sound Off All** buttons in the Meetings header check every imported meeting in card order. **Sound Off** chooses Chrome's **Mute site**, and **Sound On** chooses **Unmute site**. Chrome shares this setting across tabs for the same site in the same profile. Other cards keep their last verified status until checked again. Your microphone can still be live while site sound is off.
+
+Double-click a meeting card or its name, or use its microphone or sound button, to bring that Chrome tab to the front on its own monitor. Meeting Handler restores minimized windows and checks the meeting address when Chrome changes a tab's identity. If several open tabs match, use **Pick up meeting tabs** to select the intended copy.
 
 The **Sound** column shows the last site setting verified through Windows UI Automation. **On** means Chrome allows sound from the site. Double-click a sound value to check it again. If the state is **Unknown**, select **Read Sound** on the card. Chrome must expose the English site commands in a single tab's context menu. [Dashboard design reference](docs/dashboard-reference.png)

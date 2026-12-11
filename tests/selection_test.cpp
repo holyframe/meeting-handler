@@ -1,6 +1,11 @@
 // Exercise transcript gestures in Qt logical coordinates without generating desktop input.
 #include "ui/CaptionView.h"
+#include "ui/CaptionPane.h"
 #include <QApplication>
+#include <QClipboard>
+#include <QCheckBox>
+#include <QFontDatabase>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QScrollBar>
 #include <QTest>
@@ -59,10 +64,88 @@ void DoubleClick(QWidget* w, int x, int y) {
     Mouse(w, QEvent::MouseButtonDblClick, x, y);
     Up(w, x, y);
 }
+
+int TestSelectionClipboard() {
+    // The offscreen platform has a private clipboard for this test process.
+    if (QApplication::platformName() != "offscreen") return 1;
+    QFontDatabase::addApplicationFont(qEnvironmentVariable("WINDIR") + "/Fonts/segoeui.ttf");
+    QWidget sidebar;
+    CaptionPane pane(&sidebar, nullptr);
+    auto* view = pane.findChild<CaptionView*>();
+    auto* clipboard = QApplication::clipboard();
+    pane.resize(900, 480);
+    pane.show();
+    view->SetTypography(L"Segoe UI", 14, 1.3);
+    const auto update = [&](size_t first, std::vector<std::wstring> lines) {
+        CaptionUpdate event(first, std::move(lines));
+        QCoreApplication::sendEvent(&pane, &event);
+        QCoreApplication::processEvents();
+    };
+    const auto waitForText = [&](const QString& expected, const char* label) {
+        Check(QTest::qWaitFor([&] { return clipboard->text() == expected; }, 2000), label);
+    };
+    auto* area = view->viewport();
+    clipboard->setText("previous item");
+    update(0, {L"First line", L"draft"});
+    Down(area, 121, 14);
+    Move(area, 4000, 20000);
+    update(1, {L"revised"});
+    QTest::qWait(250);
+    Check(clipboard->text() == "previous item", "a drag in progress leaves the clipboard alone");
+    Up(area, 4000, 20000);
+    Check(clipboard->text() == "First line\r\nrevised", "release immediately copies the exact highlighted range");
+    update(1, {L"corrected"});
+    update(2, {L"new \u96ea"});
+    waitForText(QStringLiteral("First line\r\ncorrected\r\nnew \u96ea"), "the clipboard follows corrections and the growing tail");
+
+    DoubleClick(area, 121, 14);
+    Check(clipboard->text() == "First", "double-click copies just the selected word");
+    const QPointer<const QMimeData> word = clipboard->mimeData();
+    update(1, {L"outside the selection"});
+    QTest::qWait(250);
+    Check(word && word.data() == clipboard->mimeData(), "unrelated caption edits do not rewrite the clipboard");
+    QTest::keyClick(view, Qt::Key_A, Qt::ControlModifier);
+    const QString selected = QString::fromStdWString(view->SelectedText());
+    Check(clipboard->text() == selected, "Select All copies the complete current highlight");
+    update(1, {L"pending change"});
+    auto* other = new QMimeData;
+    other->setText(selected);
+    other->setData("application/x-test-item", "other copy");
+    clipboard->setMimeData(other);
+    QTest::qWait(250);
+    Check(clipboard->mimeData()->hasFormat("application/x-test-item"),
+          "a replacement clipboard item survives a pending revision even with identical text");
+    QTest::keyClick(view, Qt::Key_C, Qt::ControlModifier);
+    Check(clipboard->text() == "First line\r\npending change", "explicit Copy resumes following the selection");
+    update(1, {L"latest"});
+    waitForText("First line\r\nlatest", "later revisions follow an explicit copy");
+    update(1, {L"pending at deselection"});
+    QTest::keyClick(view, Qt::Key_Escape);
+    update(2, {L"unselected"});
+    QTest::qWait(250);
+    Check(clipboard->text() == "First line\r\nlatest", "clearing the highlight preserves its last copy");
+    auto* autoCopy = pane.findChild<QCheckBox*>("autoCopyToClipboard");
+    Check(autoCopy && autoCopy->isChecked(), "Auto Copy is checked by default");
+    if (!autoCopy) return 1;
+    QTest::keyClick(view, Qt::Key_A, Qt::ControlModifier);
+    update(1, {L"pending before disabling"});
+    autoCopy->click();
+    clipboard->setText("keep this item");
+    QTest::qWait(250);
+    DoubleClick(area, 121, 14);
+    Check(clipboard->text() == "keep this item", "turning off Auto Copy stops pending and new automatic copies");
+    QTest::keyClick(view, Qt::Key_C, Qt::ControlModifier);
+    Check(clipboard->text() == "First", "manual Copy still works with Auto Copy off");
+    QTest::keyClick(view, Qt::Key_A, Qt::ControlModifier);
+    autoCopy->click();
+    Check(clipboard->text() == QString::fromStdWString(view->SelectedText()), "turning Auto Copy on copies the highlight again");
+    return g_failures == 0 ? 0 : 1;
+}
 }
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    if (app.arguments().contains("--test-clipboard")) return TestSelectionClipboard();
     QWidget parent;
     CaptionView view(&parent);
     view.resize(760, 300);

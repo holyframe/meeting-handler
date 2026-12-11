@@ -24,6 +24,7 @@ class WindowsAudioLevels;
 class QBoxLayout;
 class QCheckBox;
 class QComboBox;
+class QMimeData;
 class QShortcut;
 class QSplitter;
 class QToolButton;
@@ -46,6 +47,7 @@ public:
     void setTargetSidebarWidth(int width) { m_settings.sidePanelWidth = width; }
 
 signals:
+    void pingWarningChanged(bool warning);
     void logLine(const QString& text);
     void logToggled(bool visible);
     void audioMonitoringChanged(bool enabled);
@@ -85,6 +87,7 @@ private:
     void UpdateListeningButton();
     void OnSettings();
     void OnCopy();
+    void CopySelection(bool followRevision = false);
     void MaybeCopyRealtime();
     void discardPendingCaptions();
     void BeginWindowPick();
@@ -102,6 +105,7 @@ private:
     ActiveWindowFollower m_activeWindowFollower;
     HWND m_frame = nullptr;
     bool m_initialized = false;
+    bool m_pingWarning = false;
     bool m_restoreToolbar = true;
     bool m_hotkeyRegistered = false;
     WindowsTop m_windowsTop;
@@ -110,6 +114,8 @@ private:
     bool m_windowPickUpdating = false;
     WebInputPickState m_windowPickState = WebInputPickState::NoWindow;
     QTimer m_followTimer, m_pickTimer, m_hotkeyTimer, m_presentTimer;
+    QTimer m_selectionCopyTimer;
+    QPointer<QMimeData> m_copiedSelection;
     QElapsedTimer m_realtimeCopy;
     WindowPickOutline* m_pickOutline = nullptr;
     std::optional<POINT> m_pickReleasePoint;
@@ -123,6 +129,7 @@ private:
     CaptionView* m_view = nullptr;
     QPointer<CaptionTargetList> m_targets;
     QCheckBox* m_pressEnterCheck = nullptr;
+    QCheckBox* m_autoCopyCheck = nullptr;
     QPointer<QToolButton> m_pickButton;
     QToolButton* m_listenButton = nullptr;
     QToolButton* m_logButton = nullptr;

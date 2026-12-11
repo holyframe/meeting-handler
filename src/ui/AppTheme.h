@@ -20,5 +20,5 @@ QColor positiveText(const QPalette& palette);
 QIcon buttonIcon(const QString& resource);
 QToolButton* toolbarIconButton(QWidget* parent);
 // A preview applies only to the Settings dialog or its folder chooser.
-void apply(UiTheme theme, QWidget* preview = nullptr);
+void apply(UiTheme theme, QWidget* preview = nullptr, bool pingWarning = false);
 }

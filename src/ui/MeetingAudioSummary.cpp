@@ -106,7 +106,7 @@ void MeetingAudioSummary::updateMeeting(int row, const ManagedMeeting& meeting)
     const QString title = meeting.displayTitle();
     auto* name = setCell(MeetingName, title, Appearance::Link);
     name->setData(Qt::UserRole, meeting.key());
-    const QString hint = tr("Double-click to move this meeting card to the top.");
+    const QString hint = tr("Double-click to bring the Chrome tab forward and move its meeting card to the top.");
     name->setData(Qt::AccessibleDescriptionRole, hint);
     QStringList details{title};
     if (!meeting.profileName.isEmpty())

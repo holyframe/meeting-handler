@@ -117,8 +117,11 @@ void MeetingBatch::sendCurrent()
         return;
     }
     QJsonObject request = targets_.at(index_).toObject();
-    const Operation action = request.take("readSoundOnly").toBool() ? Operation::ReadSound : operation_;
-    request.insert("operation", static_cast<int>(action));
+    // The click belongs to the GUI process. Let its sound worker raise
+    // the chosen browser window while handling that explicit request.
+    if (request.value("bringToFront").toBool())
+        AllowSetForegroundWindow(static_cast<DWORD>(worker_->processId()));
+    request.insert("operation", static_cast<int>(operation_));
     const QByteArray message = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
     if (worker_->write(message) != message.size())
         failCurrent("The meeting worker could not receive the request.");
@@ -231,8 +234,6 @@ int MeetingBatch::runWorker()
     {
         const QJsonObject request = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
         const QString key = request.value("requestKey").toString();
-        const QString id = request.value("tabRuntimeId").toString();
-        const QString name = request.value("tabName").toString();
         bool validHandle = false;
         const auto hwnd = static_cast<quintptr>(request.value("windowHandle").toString().toULongLong(&validHandle, 16));
         if (!validHandle || !hwnd || key.isEmpty())
@@ -242,7 +243,7 @@ int MeetingBatch::runWorker()
         }
         switch (static_cast<Operation>(request.value("operation").toInt(-1)))
         {
-        case Operation::Mute: worker.setMicrophoneMuted(hwnd, id, name, true, key); break;
+        case Operation::Mute: worker.setMicrophoneMuted(request, true); break;
         case Operation::SoundOff: reply(worker.siteSound(request, false)); break;
         case Operation::SoundOn: reply(worker.siteSound(request, true)); break;
         case Operation::ReadSound: reply(worker.siteSound(request, std::nullopt)); break;

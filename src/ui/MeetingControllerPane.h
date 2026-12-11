@@ -10,6 +10,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
+
 class QComboBox;
 class QDialog;
 class QFrame;
@@ -39,6 +41,7 @@ public:
     void appendLog(const QString& message);
 
 signals:
+    void unmutedMeetingsChanged(bool anyUnmuted);
     void statusMessageChanged(const QString& message);
     void logVisibilityChanged(bool visible);
     void meetingsCollapseAboutToChange();
@@ -46,19 +49,10 @@ signals:
     void scanRequested();
     void inspectRequested(quintptr hwndValue);
     void pickupRequested();
-    void activationRequested(quintptr hwndValue,
-                             const QString& tabRuntimeId,
-                             const QString& tabName,
-                             const QString& requestKey);
-    void microphoneReadRequested(quintptr hwndValue,
-                                 const QString& tabRuntimeId,
-                                 const QString& tabName,
-                                 const QString& requestKey);
-    void microphoneSetRequested(quintptr hwndValue,
-                                const QString& tabRuntimeId,
-                                const QString& tabName,
-                                bool muted,
-                                const QString& requestKey);
+    void activationRequested(const QJsonObject& target);
+    void closeTabRequested(const QJsonObject& target);
+    void microphoneReadRequested(const QJsonObject& target);
+    void microphoneSetRequested(const QJsonObject& target, bool muted);
     void prepareImportedMeetingsRequested(const QJsonArray& targets);
 
 private slots:
@@ -67,6 +61,7 @@ private slots:
     void onInspectionFinished(const QJsonObject& result);
     void onChromeTabsListed(const QJsonObject& result);
     void onMeetingActivated(const QJsonObject& result);
+    void onMeetingTabClosed(const QJsonObject& result);
     void onMicrophoneRead(const QJsonObject& result);
     void onMicrophoneSet(const QJsonObject& result);
     void onBatchMeetingFinished(const QJsonObject& result);
@@ -86,7 +81,7 @@ private:
 
     QFrame* createMeetingCard(const ManagedMeeting& meeting);
     void refreshMeetingCards();
-    void updateMeetingCard(const QString& previousKey, const ManagedMeeting& meeting);
+    void updateMeetingCard(const ManagedMeeting& meeting);
     void updateMeetingCounts();
     void refreshHeaderActions();
     void refreshCollapseTitle();
@@ -98,9 +93,10 @@ private:
     void activateMeeting(const QString& key);
     void readMicrophone(const QString& key);
     void setMicrophone(const QString& key, bool muted);
-    void runMeetingAction(MeetingBatch::Operation operation, const QString& key = {});
+    void runMeetingAction(MeetingBatch::Operation operation, std::optional<QString> key = std::nullopt);
     ManagedMeeting* findMeeting(const QString& key);
-    void setMeetingBusy(bool busy, const QString& statusMessage);
+    bool ensureMeetingIdle();
+    void setMeetingBusy(bool busy, const QString& statusMessage, const QString& key = {});
     void applyMicrophoneResult(const QJsonObject& result, const QString& action);
     QFrame* meetingCardFor(QWidget* widget) const;
     QFrame* meetingCardAt(const QPoint& globalPos) const;
@@ -119,7 +115,7 @@ private:
     QThread* workerThread_ = nullptr;
     UiaWorker* worker_ = nullptr;
     MeetingBatch* batch_ = nullptr;
-    QString batchTargetKey_;
+    QString activeMeetingKey_;
     int batchChanged_ = 0;
     int batchAlready_ = 0;
     QStringList batchFailures_;
@@ -169,4 +165,5 @@ private:
     bool scanInProgress_ = false;
     bool pickupInProgress_ = false;
     bool meetingBusy_ = false;
+    bool anyUnmuted_ = false;
 };

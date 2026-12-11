@@ -16,9 +16,12 @@ public:
     explicit ActiveTabPicker(IUIAutomation* automation);
 
     QJsonObject listChromeTabs() const;
-    static bool isZoomMeetingTab(const QUrl& address, const QString& tabTitle, QString* meetingId = nullptr);
+    static bool isZoomMeetingTab(const QUrl& address, const QString& tabTitle, QString* meetingId = nullptr,
+                                 QString* personalRoom = nullptr);
     static QString pageTitle(const QString& accessibleName);
+    static QUrl elementAddress(IUIAutomationElement* element);
     static QUrl readWindowAddress(const uia::BrowserUi& ui, QString* source = nullptr);
+    static Microsoft::WRL::ComPtr<IUIAutomationElement> shownDocument(const uia::BrowserUi& ui, const QUrl& address);
 
 private:
     QJsonObject readWindowTabs(HWND hwnd,

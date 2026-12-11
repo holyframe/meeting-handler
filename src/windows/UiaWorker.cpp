@@ -4,6 +4,7 @@
 #include "ChromeWindowEnumerator.h"
 #include "UiaTreeInspector.h"
 #include "meetings/ManagedMeeting.h"
+#include "meetings/ChromeMeetingTab.h"
 #include "meetings/ZoomMeetingController.h"
 
 #include <QJsonObject>
@@ -121,55 +122,50 @@ void UiaWorker::listChromeTabs()
     emit chromeTabsListed(picker.listChromeTabs());
 }
 
-void UiaWorker::activateMeeting(
-    quintptr hwndValue,
-    const QString& tabRuntimeId,
-    const QString& tabName,
-    const QString& requestKey)
+void UiaWorker::activateMeeting(const QJsonObject& target)
 {
     initialize();
 
     QJsonObject result = automation_
         ? ZoomMeetingController(automation_.Get())
-              .activateTab(hwndValue, tabRuntimeId, tabName, true)
+              .activateTab(ManagedMeeting::fromTab(target))
         : QJsonObject{{"ok", false}, {"error", "UI Automation could not be initialized."}};
 
-    result.insert("requestKey", requestKey);
+    result.insert("requestKey", target.value("requestKey"));
     emit meetingActivated(result);
 }
 
-void UiaWorker::readMicrophone(
-    quintptr hwndValue,
-    const QString& tabRuntimeId,
-    const QString& tabName,
-    const QString& requestKey)
+void UiaWorker::closeMeetingTab(const QJsonObject& target)
+{
+    initialize();
+    QString error;
+    const bool closed = ChromeMeetingTab(automation_.Get()).close(ManagedMeeting::fromTab(target), error);
+    emit meetingTabClosed({{"requestKey", target.value("requestKey")}, {"ok", closed}, {"error", error}});
+}
+
+void UiaWorker::readMicrophone(const QJsonObject& target)
 {
     initialize();
 
     QJsonObject result = automation_
         ? ZoomMeetingController(automation_.Get())
-              .readMicrophone(hwndValue, tabRuntimeId, tabName)
+              .microphone(ManagedMeeting::fromTab(target), std::nullopt, true)
         : QJsonObject{{"ok", false}, {"error", "UI Automation could not be initialized."}};
 
-    result.insert("requestKey", requestKey);
+    result.insert("requestKey", target.value("requestKey"));
     emit microphoneRead(result);
 }
 
-void UiaWorker::setMicrophoneMuted(
-    quintptr hwndValue,
-    const QString& tabRuntimeId,
-    const QString& tabName,
-    bool muted,
-    const QString& requestKey)
+void UiaWorker::setMicrophoneMuted(const QJsonObject& target, bool muted)
 {
     initialize();
 
     QJsonObject result = automation_
         ? ZoomMeetingController(automation_.Get())
-              .setMicrophoneMuted(hwndValue, tabRuntimeId, tabName, muted)
+              .microphone(ManagedMeeting::fromTab(target), muted, target.value("bringToFront").toBool())
         : QJsonObject{{"ok", false}, {"error", "UI Automation could not be initialized."}};
 
-    result.insert("requestKey", requestKey);
+    result.insert("requestKey", target.value("requestKey"));
     result.insert("requestedMuted", muted);
     emit microphoneSet(result);
 }
@@ -178,7 +174,8 @@ QJsonObject UiaWorker::siteSound(const QJsonObject& target, std::optional<bool> 
 {
     initialize();
     auto result = automation_
-        ? ZoomMeetingController(automation_.Get()).siteSound(ManagedMeeting::fromTab(target), turnOn)
+        ? ZoomMeetingController(automation_.Get()).siteSound(ManagedMeeting::fromTab(target), turnOn,
+                                                              target.value("bringToFront").toBool())
         : QJsonObject{{"ok", false}, {"error", "UI Automation could not be initialized."}};
     result.insert("requestKey", target.value("requestKey"));
     return result;
@@ -201,21 +198,12 @@ void UiaWorker::prepareImportedMeetings(const QJsonArray& targets)
     {
         const QJsonObject target = value.toObject();
 
-        bool ok = false;
-        const qulonglong handle =
-            target.value("windowHandle").toString().toULongLong(&ok, 16);
-
-        QJsonObject result = ok
-            ? controller.activateAndReadMicrophone(
-                  static_cast<quintptr>(handle),
-                  target.value("tabRuntimeId").toString(),
-                  target.value("tabName").toString())
-            : QJsonObject{{"ok", false}, {"error", "The Chrome window handle is invalid."}};
-
+        auto selected = ManagedMeeting::fromTab(target);
+        const bool foreground = target.value("bringToFront").toBool();
+        auto result = controller.microphone(selected, std::nullopt, foreground);
         if (result.value("activated").toBool()) {
-            auto selected = ManagedMeeting::fromTab(target);
             selected.updateTabIdentity(result);
-            result.insert("siteSound", controller.siteSound(selected, std::nullopt));
+            result.insert("siteSound", controller.siteSound(selected, std::nullopt, foreground));
         }
         result.insert("requestKey", target.value("requestKey"));
         results.append(result);

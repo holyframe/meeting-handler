@@ -110,6 +110,15 @@ MeetingHandlerWindow::MeetingHandlerWindow(const Settings& captionSettings, QSet
     connect(controller_, &MeetingControllerPane::meetingsCollapsedChanged, this, &MeetingHandlerWindow::applyMeetingsToggle);
     connect(captions, &CaptionPane::logLine, controller_, &MeetingControllerPane::appendLog);
     connect(captions, &CaptionPane::logToggled, controller_, &MeetingControllerPane::setLogVisible);
+    connect(captions, &CaptionPane::pingWarningChanged, this, [this](bool warning) {
+        pingWarning_ = warning;
+        updateTaskbarAlert(QGuiApplication::applicationState());
+    });
+    connect(controller_, &MeetingControllerPane::unmutedMeetingsChanged, this, [this](bool anyUnmuted) {
+        anyUnmuted_ = anyUnmuted;
+        updateTaskbarAlert(QGuiApplication::applicationState());
+    });
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, &MeetingHandlerWindow::updateTaskbarAlert);
     connect(controller_, &MeetingControllerPane::logVisibilityChanged, captions,
             &CaptionPane::setLogVisible);
     connect(captions, &QWidget::windowTitleChanged, this, [this](const QString& title) {
@@ -152,6 +161,16 @@ MeetingHandlerWindow::MeetingHandlerWindow(const Settings& captionSettings, QSet
         layout.remove("splitter");
         layout.sync();
     });
+}
+
+void MeetingHandlerWindow::updateTaskbarAlert(Qt::ApplicationState state) {
+    const bool background = isMinimized() || state != Qt::ApplicationActive;
+    const bool alert = background && (pingWarning_ || anyUnmuted_);
+    if (alert == taskbarAlertActive_) return;
+    taskbarAlertActive_ = alert;
+    FLASHWINFO flash{sizeof(FLASHWINFO), reinterpret_cast<HWND>(winId())};
+    flash.dwFlags = alert ? FLASHW_TRAY | FLASHW_TIMERNOFG : FLASHW_STOP;
+    ::FlashWindowEx(&flash);
 }
 
 void MeetingHandlerWindow::showEvent(QShowEvent* event) {
@@ -203,7 +222,9 @@ void MeetingHandlerWindow::applyMeetingsToggle() {
 
 void MeetingHandlerWindow::changeEvent(QEvent* event) {
     QMainWindow::changeEvent(event);
-    if (event->type() != QEvent::WindowStateChange || restoreColumns_) return;
+    if (event->type() != QEvent::WindowStateChange) return;
+    updateTaskbarAlert(QGuiApplication::applicationState());
+    if (restoreColumns_) return;
     const auto fixedStates = Qt::WindowMaximized | Qt::WindowFullScreen;
     const auto oldState = static_cast<QWindowStateChangeEvent*>(event)->oldState();
     if ((oldState & fixedStates) != (windowState() & fixedStates))

@@ -72,14 +72,9 @@ QString ActiveTabPicker::pageTitle(const QString& accessibleName)
 QUrl ActiveTabPicker::readWindowAddress(const BrowserUi& ui, QString* source)
 {
     // Prefer the loaded page when the omnibox contains an unsubmitted address.
-    for (const auto& document : ui.documents)
-    {
-        if (readBooleanProperty(document.Get(), UIA_IsOffscreenPropertyId))
-            continue;
-        const QUrl url = parseBrowserUrl(
-            readStringProperty(document.Get(), UIA_ValueValuePropertyId));
-        if (url.isValid())
-        {
+    if (const auto document = shownDocument(ui, {})) {
+        const auto url = elementAddress(document.Get());
+        if (!url.isEmpty()) {
             if (source) *source = "document";
             return url;
         }
@@ -87,6 +82,10 @@ QUrl ActiveTabPicker::readWindowAddress(const BrowserUi& ui, QString* source)
 
     for (const auto& edit : ui.edits)
     {
+        if (readBooleanProperty(edit.Get(), UIA_HasKeyboardFocusPropertyId) ||
+            readBooleanProperty(edit.Get(), UIA_IsOffscreenPropertyId)) continue;
+        if (readStringProperty(edit.Get(), UIA_ClassNamePropertyId) != "OmniboxViewViews" &&
+            !readStringProperty(edit.Get(), UIA_NamePropertyId).contains("address", Qt::CaseInsensitive)) continue;
         const QUrl url = parseBrowserUrl(
             readStringProperty(edit.Get(), UIA_ValueValuePropertyId));
         if (url.isValid())
@@ -96,6 +95,35 @@ QUrl ActiveTabPicker::readWindowAddress(const BrowserUi& ui, QString* source)
         }
     }
 
+    return {};
+}
+
+QUrl ActiveTabPicker::elementAddress(IUIAutomationElement* element)
+{
+    QUrl address = parseBrowserUrl(readStringProperty(element, UIA_ValueValuePropertyId));
+    if (address.isEmpty())
+        address = parseBrowserUrl(readStringProperty(element, UIA_LegacyIAccessibleValuePropertyId));
+    return address;
+}
+
+ComPtr<IUIAutomationElement> ActiveTabPicker::shownDocument(const BrowserUi& ui, const QUrl& address)
+{
+    ComPtr<IUIAutomationElement> match, sole;
+    int visible = 0;
+    for (const auto& document : ui.documents) {
+        if (readBooleanProperty(document.Get(), UIA_IsOffscreenPropertyId)) continue;
+        ++visible;
+        const auto url = address.isEmpty() ? QUrl{} : elementAddress(document.Get());
+        if (url.isEmpty()) sole = document;
+        else if (url.matches(address, QUrl::RemoveFragment | QUrl::RemoveQuery | QUrl::StripTrailingSlash)) {
+            if (match) return {};
+            match = document;
+        }
+    }
+    // Side panels and split tabs may expose several visible documents.
+    // Only a single visible page can be identified without its own URL.
+    if (match) return match;
+    if (visible == 1) return sole;
     return {};
 }
 
@@ -120,6 +148,7 @@ QJsonObject makeTabRecord(
     tab.insert("processId", window.value("processId"));
     tab.insert("profileName", window.value("profileName"));
     tab.insert("profileKey", window.value("profileKey"));
+    tab.insert("windowProfile", window.value("windowProfile"));
 
     const QString name = readStringProperty(element, UIA_NamePropertyId);
     tab.insert("tabName", name.isEmpty() ? window.value("title").toString() : name);
@@ -129,9 +158,7 @@ QJsonObject makeTabRecord(
         runtimeId = QString("index-%1").arg(index);
     tab.insert("tabRuntimeId", runtimeId);
     tab.insert("selected", selected);
-    QUrl address = parseBrowserUrl(readStringProperty(element, UIA_ValueValuePropertyId));
-    if (address.isEmpty())
-        address = parseBrowserUrl(readStringProperty(element, UIA_LegacyIAccessibleValuePropertyId));
+    QUrl address = ActiveTabPicker::elementAddress(element);
     QString source = "tab";
     if (address.isEmpty() && selected) {
         address = windowUrl;
@@ -142,9 +169,10 @@ QJsonObject makeTabRecord(
         tab.insert("host", address.host());
         tab.insert("urlSource", source);
     }
-    QString meetingId;
+    QString meetingId, personalRoom;
     // Use the tab's own name, even when the window title is used as its display label.
-    tab.insert("zoomMeeting", ActiveTabPicker::isZoomMeetingTab(address, name, &meetingId));
+    tab.insert("zoomMeeting", ActiveTabPicker::isZoomMeetingTab(address, name, &meetingId, &personalRoom));
+    if (!personalRoom.isEmpty()) tab.insert("personalRoom", personalRoom);
     if (!meetingId.isEmpty())
         tab.insert("meetingId", meetingId);
 
@@ -157,10 +185,12 @@ ActiveTabPicker::ActiveTabPicker(IUIAutomation* automation)
     automation_ = automation;
 }
 
-bool ActiveTabPicker::isZoomMeetingTab(const QUrl& address, const QString& tabTitle, QString* meetingId)
+bool ActiveTabPicker::isZoomMeetingTab(const QUrl& address, const QString& tabTitle, QString* meetingId,
+                                      QString* personalRoom)
 {
     if (meetingId)
         meetingId->clear();
+    if (personalRoom) personalRoom->clear();
     if (address.isEmpty()) {
         // Background tabs often expose only their title. Match Zoom's session and launch
         // titles in full so searches, documentation and calendar entries stay out.
@@ -184,7 +214,10 @@ bool ActiveTabPicker::isZoomMeetingTab(const QUrl& address, const QString& tabTi
     }
     if (meetingId)
         *meetingId = id;
-    return !id.isEmpty() || personalLink.match(path).hasMatch();
+    const bool personal = personalLink.match(path).hasMatch();
+    if (personal && personalRoom)
+        *personalRoom = address.host() + address.adjusted(QUrl::StripTrailingSlash).path();
+    return !id.isEmpty() || personal;
 }
 
 QJsonObject ActiveTabPicker::listChromeTabs() const
@@ -316,15 +349,18 @@ QJsonObject ActiveTabPicker::readWindowTabs(
 
     // Windows without a tab strip are apps, popups or other Chromium UI, not
     // browser tabs.
+    const auto documentId = readRuntimeId(shownDocument(ui, windowUrl).Get());
     for (int index = 0; index < static_cast<int>(ui.tabItems.size()); ++index)
     {
-        tabs.append(makeTabRecord(
+        auto tab = makeTabRecord(
             ui.tabItems[static_cast<std::size_t>(index)].Get(),
             window,
             index == selectedIndex,
             windowUrl,
             windowUrlSource,
-            index));
+            index);
+        if (index == selectedIndex) tab.insert("documentRuntimeId", documentId);
+        tabs.append(tab);
     }
 
     return QJsonObject{

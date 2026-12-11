@@ -99,7 +99,10 @@ void PingStatusPanel::showEvent(QShowEvent* event) {
 }
 
 void PingStatusPanel::hideEvent(QHideEvent* event) {
-    if (!event->spontaneous()) stopMonitoring();
+    if (!event->spontaneous()) {
+        stopMonitoring();
+        setWarning(false);
+    }
     QWidget::hideEvent(event);
 }
 
@@ -149,6 +152,7 @@ void PingStatusPanel::setWarning(bool warning) {
         widget->style()->polish(widget);
         widget->update();
     }
+    emit warningChanged(warning);
 }
 
 void PingStatusPanel::appendUnavailable(const QString& message, const QString& reason) {

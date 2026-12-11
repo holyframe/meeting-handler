@@ -40,6 +40,7 @@
 #include <QTimer>
 #include <QTabWidget>
 #include <QToolButton>
+#include <QWheelEvent>
 
 namespace {
 QRect boundsIn(QWidget* widget, QWidget* parent) {
@@ -64,13 +65,13 @@ void verifyControlsFit(QWidget* bar, std::initializer_list<const char*> names) {
     }
 }
 
-void showWithPingFixture(MeetingHandlerWindow& window) {
+void showWithPingFixture(MeetingHandlerWindow& window, const QString& fixture = "--ping-healthy-fixture") {
     auto* panel = window.findChild<PingStatusPanel*>();
     auto* ping = panel ? panel->findChild<QProcess*>() : nullptr;
     QVERIFY(ping && ping->state() == QProcess::NotRunning);
     // Exercise startup without depending on DNS, ICMP permissions or an external host.
     ping->setProgram(QCoreApplication::applicationFilePath());
-    ping->setArguments({"--ping-stream-fixture"});
+    ping->setArguments({fixture});
     window.show();
 }
 
@@ -200,6 +201,33 @@ void verifyColumnsFit(QWidget* workspace) {
 class WorkspaceTests : public QObject {
     Q_OBJECT
 private slots:
+    void formattingDropdownsIgnoreMouseWheel() {
+        QWidget sidebar;
+        CaptionPane pane(&sidebar, nullptr);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        for (const char* name : {"captionFont", "captionSize", "captionSpacing"}) {
+            auto* box = pane.findChild<QComboBox*>(name);
+            QVERIFY2(box && box->count() >= 3, name);
+            box->setCurrentIndex(1);
+            QSignalSpy changed(box, &QComboBox::currentIndexChanged);
+            for (bool focus : {false, true}) {
+                if (focus) box->setFocus();
+                else box->clearFocus();
+                const QPoint pos = box->rect().center();
+                for (int delta : {120, -120}) {
+                    QWheelEvent wheel(pos, box->mapToGlobal(pos), {}, QPoint(0, delta),
+                                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                    QApplication::sendEvent(box, &wheel);
+                    QCOMPARE(box->currentIndex(), 1);
+                }
+            }
+            QCOMPARE(changed.count(), 0);
+            QTest::keyClick(box, Qt::Key_Down);
+            QCOMPARE(box->currentIndex(), 2);
+        }
+    }
+
     void pickerOutlineFollowsNativeFrames() {
         QList<QRect> displays;
         QVERIFY(::EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM data) -> BOOL {
@@ -304,12 +332,24 @@ private slots:
 
         QSignalSpy starts(ping, &QProcess::started);
         QList<QColor> pingBackgrounds;
+        auto* controller = window.findChild<MeetingControllerPane*>();
+        auto* transcript = window.findChild<CaptionView*>();
+        QVERIFY(controller && transcript);
+        const auto paneColors = [&] {
+            return QList<QColor>{sidebar->palette().color(QPalette::Window),
+                                 controller->palette().color(QPalette::Window),
+                                 transcript->palette().color(QPalette::Base)};
+        };
+        const auto normalColors = paneColors();
+        QList<QList<QColor>> observedColors;
         const QColor warningRed("#861e2b");
         connect(output, &QPlainTextEdit::textChanged, output, [&] {
-            if (!output->toPlainText().isEmpty())
+            if (!output->toPlainText().isEmpty()) {
                 pingBackgrounds.append(output->palette().color(QPalette::Base));
+                observedColors.append(paneColors());
+            }
         });
-        showWithPingFixture(window);
+        showWithPingFixture(window, "--ping-stream-fixture");
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         QTRY_COMPARE(starts.size(), 1);
         QVERIFY(panel->isVisible() && toggle->isChecked());
@@ -337,6 +377,10 @@ private slots:
         QCOMPARE(pingBackgrounds.first(), warningRed);
         QVERIFY(pingBackgrounds.at(1) != warningRed);
         QCOMPARE(pingBackgrounds.last(), warningRed);
+        for (const auto& color : observedColors.first())
+            QVERIFY(color.red() > 2 * color.green() && color.red() > 2 * color.blue());
+        QCOMPARE(observedColors.at(1), normalColors);
+        QCOMPARE(observedColors.last(), observedColors.first());
         QCOMPARE(output->palette().color(QPalette::Text), QColor("#ffe2e5"));
         QCOMPARE(starts.size(), 1);
         const int originalHeight = panel->height();
@@ -357,6 +401,7 @@ private slots:
         QCOMPARE(starts.size(), 1);
         QTest::mouseClick(toggle, Qt::LeftButton, {}, toggle->rect().center());
         QVERIFY(panel->isHidden() && !toggle->isChecked());
+        QCOMPARE(paneColors(), normalColors);
         QCOMPARE(toggle->accessibleName(), "Show ping status for google.com");
         QTRY_VERIFY(targets->height() > expandedTargetHeight);
         QCOMPARE(toggle->size(), stripSize);
@@ -899,6 +944,7 @@ private slots:
                 auto* source = dialog->findChild<QComboBox*>("captionSource");
                 auto* theme = dialog->findChild<QComboBox*>("captionTheme");
                 auto* hotkey = dialog->findChild<QLineEdit*>("sendHotkey");
+                auto* copySelection = dialog->findChild<QCheckBox*>("copySelectedCaptions");
                 auto* arrows = dialog->findChild<QCheckBox*>("speakerVolumeArrowKeys");
                 auto* output = dialog->findChild<QComboBox*>("soundOutputDevice");
                 auto* pin = dialog->findChild<QLineEdit*>("windowPinHotkey");
@@ -907,7 +953,8 @@ private slots:
                 auto* hover = dialog->findChild<QCheckBox*>("windowOpaqueOnHover");
                 auto* controlPreview = dialog->findChild<QCheckBox*>("interactivePreview");
                 auto* tabs = dialog->findChild<QTabWidget*>();
-                fieldsFound = source && theme && hotkey && arrows && arrows->isChecked() && output &&
+                fieldsFound = source && theme && hotkey && copySelection && copySelection->isChecked() &&
+                              arrows && arrows->isChecked() && output &&
                               output->currentText() == "Windows default" &&
                               !dialog->findChild<QWidget*>("microphoneDevice") && !dialog->findChild<QWidget*>("microphoneHotkey") &&
                               pin && border && opacity && hover && controlPreview &&
@@ -926,6 +973,7 @@ private slots:
                     fieldsFound = fieldsFound && dialog->palette().window().color() == Qt::white &&
                                   qApp->palette().window().color() == appBackground;
                     arrows->setChecked(false);
+                    copySelection->setChecked(false);
                     QTest::keyClick(hotkey, Qt::Key_F8, Qt::ControlModifier | Qt::AltModifier);
                     tabs->setCurrentIndex(1);
                     QTest::keyClick(pin, Qt::Key_F11, Qt::AltModifier | Qt::ShiftModifier);
@@ -949,6 +997,7 @@ private slots:
         QCOMPARE(settings.windowsTop.shortcuts[size_t(WindowAction::Pin)].key, 0U);
         QVERIFY(!settings.windowsTop.opaqueOnHover && settings.windowsTop.interactivePreview);
         QVERIFY(settings.speakerVolumeArrowKeys);
+        QVERIFY(settings.copySelectedCaptions);
         QVERIFY(editSettings(true));
         QVERIFY(fieldsFound);
         settings.Save();
@@ -961,6 +1010,7 @@ private slots:
         QVERIFY(savedSettings.windowsTop.opaqueOnHover && !savedSettings.windowsTop.interactivePreview);
         QCOMPARE(savedSettings.captionSource, CaptionSourcePreference::ChromeLiveCaption);
         QVERIFY(!savedSettings.speakerVolumeArrowKeys);
+        QVERIFY(!savedSettings.copySelectedCaptions);
         QCOMPARE(settings.theme, UiTheme::Light);
         QCOMPARE(settings.captionSource, CaptionSourcePreference::ChromeLiveCaption);
         QCOMPARE(settings.hotkeyVirtualKey, unsigned(VK_F8));
@@ -1292,9 +1342,13 @@ private slots:
 };
 
 int main(int argc, char** argv) {
-    if (argc == 2 && QByteArrayView(argv[1]) == "--ping-stream-fixture") {
+    const QByteArrayView fixture = argc == 2 ? argv[1] : "";
+    if (fixture == "--ping-healthy-fixture" || fixture == "--ping-stream-fixture") {
         const HANDLE pipe = ::GetStdHandle(STD_OUTPUT_HANDLE);
-        const QByteArrayView chunks[] = {
+        const auto chunks = fixture == "--ping-healthy-fixture" ? QList<QByteArrayView>{
+            "Pinging google.com [192.0.2.1] with 32 bytes of data:\r\n"
+            "Reply from 192.0.2.1: bytes=32 time=17ms TTL=117\r\n"
+        } : QList<QByteArrayView>{
             "\r\nPinging google.com [192.0.2.1] with 32 bytes of data:\r\n"
             "Request timed out.\r\nReply from 192.0.2.1: byt",
             "es=32 time=17ms TTL=117\r\n",

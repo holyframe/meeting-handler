@@ -70,6 +70,8 @@ void Settings::Load() {
     if (fontSizePt < 6 || fontSizePt > 96) fontSizePt = 12;
 
     pressEnter   = ReadInt(L"PressEnter", pressEnter ? 1 : 0, file) != 0;
+    autoCopyToClipboard = ReadInt(L"AutoCopyToClipboard", autoCopyToClipboard ? 1 : 0, file) != 0;
+    copySelectedCaptions = ReadInt(L"CopySelectedCaptions", copySelectedCaptions ? 1 : 0, file) != 0;
     copyRealtime = ReadInt(L"CopyRealtime", copyRealtime ? 1 : 0, file) != 0;
     compactView  = ReadInt(L"CompactView", compactView ? 1 : 0, file) != 0;
     alwaysOnTop  = ReadInt(L"AlwaysOnTop", alwaysOnTop ? 1 : 0, file) != 0;
@@ -134,6 +136,8 @@ void Settings::Save() const {
     WriteString(L"LineSpacing", spacing, file);
 
     WriteInt(L"PressEnter", pressEnter ? 1 : 0, file);
+    WriteInt(L"AutoCopyToClipboard", autoCopyToClipboard ? 1 : 0, file);
+    WriteInt(L"CopySelectedCaptions", copySelectedCaptions ? 1 : 0, file);
     WriteInt(L"CopyRealtime", copyRealtime ? 1 : 0, file);
     WriteInt(L"CompactView", compactView ? 1 : 0, file);
     WriteInt(L"AlwaysOnTop", alwaysOnTop ? 1 : 0, file);

@@ -12,6 +12,9 @@ public:
     explicit PingStatusPanel(QWidget* parent);
     ~PingStatusPanel() override;
 
+signals:
+    void warningChanged(bool warning);
+
 protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;

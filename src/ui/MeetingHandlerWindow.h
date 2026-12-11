@@ -9,6 +9,8 @@ class MeetingControllerPane;
 struct Settings;
 
 class MeetingHandlerWindow final : public QMainWindow {
+    friend class MeetingControllerTests;
+
 public:
     MeetingHandlerWindow(const Settings& captionSettings, QSettings& layout);
     bool captionsReady() const { return captionsReady_; }
@@ -18,6 +20,7 @@ protected:
     void changeEvent(QEvent* event) override;
 
 private:
+    void updateTaskbarAlert(Qt::ApplicationState state);
     void setColumnWidths(int sidebarWidth);
     void updateMinimumWidth();
     void applyMeetingsToggle();
@@ -32,4 +35,7 @@ private:
     QSize pendingNormalSize_;
     bool restoreColumns_ = true;
     bool captionsReady_ = false;
+    bool pingWarning_ = false;
+    bool anyUnmuted_ = false;
+    bool taskbarAlertActive_ = false;
 };

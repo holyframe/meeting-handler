@@ -141,14 +141,23 @@ QToolButton* app_theme::toolbarIconButton(QWidget* parent) {
     return button;
 }
 
-void app_theme::apply(UiTheme theme, QWidget* preview) {
+void app_theme::apply(UiTheme theme, QWidget* preview, bool pingWarning) {
     static QPointer<WidgetEvents> events;
     if (!events) {
         events = new WidgetEvents(qApp);
         qApp->installEventFilter(events);
         for (QWidget* widget : QApplication::allWidgets()) updateControlCursor(widget);
     }
-    const QPalette palette = themePalette(theme);
+    QPalette palette = themePalette(pingWarning ? UiTheme::Dark : theme);
+    if (pingWarning) {
+        palette.setColor(QPalette::Window, QColor("#561821"));
+        palette.setColor(QPalette::Base, QColor("#641a25"));
+        palette.setColor(QPalette::AlternateBase, QColor("#711e2b"));
+        palette.setColor(QPalette::Button, QColor("#842a3a"));
+        palette.setColor(QPalette::Mid, QColor("#b76470"));
+        palette.setColor(QPalette::Midlight, QColor("#94384a"));
+        palette.setColor(QPalette::Highlight, QColor("#a44455"));
+    }
     const QString sheet = styleSheet(palette);
     if (preview) {
         preview->setPalette(palette);

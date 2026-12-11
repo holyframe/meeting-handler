@@ -39,6 +39,7 @@ add_library(meeting_handler_core STATIC
     src/captions/Util.cpp
     src/meetings/ManagedMeeting.cpp
     src/meetings/ChromeSiteSound.cpp
+    src/meetings/ChromeMeetingTab.cpp
     src/meetings/MeetingBatch.cpp
     src/meetings/ZoomMeetingController.cpp
     src/windows/ActiveTabPicker.cpp
@@ -47,6 +48,7 @@ add_library(meeting_handler_core STATIC
     src/windows/UiaSupport.cpp
     src/windows/UiaTreeInspector.cpp
     src/windows/UiaWorker.cpp
+    src/windows/WindowActivation.cpp
     src/windows/WebInputPicker.cpp
     src/windows/WindowsAudioLevels.cpp
 )
@@ -103,6 +105,7 @@ if(BUILD_TESTING)
         add_test(NAME caption.${suite} COMMAND ${suite})
     endforeach()
     target_link_libraries(selection_test PRIVATE Qt6::Test)
+    add_test(NAME caption.selection_clipboard COMMAND selection_test -platform offscreen --test-clipboard)
     target_link_libraries(picker_async_test PRIVATE Qt6::Test)
     add_test(NAME caption.merge_latency COMMAND merge_test --latency
         CONFIGURATIONS Release RelWithDebInfo MinSizeRel)
