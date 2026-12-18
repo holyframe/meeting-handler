@@ -25,6 +25,7 @@ class QBoxLayout;
 class QCheckBox;
 class QComboBox;
 class QMimeData;
+class QLabel;
 class QShortcut;
 class QSplitter;
 class QToolButton;
@@ -90,6 +91,8 @@ private:
     void CopySelection(bool followRevision = false);
     void MaybeCopyRealtime();
     void discardPendingCaptions();
+    void stopRecording();
+    QLabel* m_recordingWarning = nullptr;
     void BeginWindowPick();
     void UpdateWindowPick(bool forceRefresh = false);
     void FinishWindowPick(bool accept);

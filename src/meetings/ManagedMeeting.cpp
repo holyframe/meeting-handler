@@ -40,6 +40,15 @@ bool ManagedMeeting::recognizesMeeting(const QJsonObject& tab) const
     return !documentRuntimeId.isEmpty() && documentRuntimeId == tab.value("documentRuntimeId").toString();
 }
 
+bool ManagedMeeting::canClosePage(const QUrl& address, const QString& documentId) const
+{
+    QString number, room;
+    if (address.isEmpty() || !ActiveTabPicker::isZoomMeetingTab(address, {}, &number, &room)) return false;
+    if (!meetingId.isEmpty() || !personalRoom.isEmpty())
+        return (!meetingId.isEmpty() && meetingId == number) || (!personalRoom.isEmpty() && personalRoom == room);
+    return !documentRuntimeId.isEmpty() && documentRuntimeId == documentId && (host.isEmpty() || host == address.host());
+}
+
 QJsonObject ManagedMeeting::automationTarget() const
 {
     return {

@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 
 #include <string>
+#include <vector>
 
 enum class SourceKind {
     None,
@@ -60,17 +61,13 @@ private:
     template <typename T>
     using ComPtr = Microsoft::WRL::ComPtr<T>;
 
-    struct Candidate {
-        HWND       hwnd = nullptr;
-        SourceKind kind = SourceKind::None;
-    };
-
     // Which accessor actually yields text for this element. Deciding once at
     // attach time keeps a steady-state read down to one or two cross-process
     // calls, instead of re-probing all three every time.
     enum class ReadStrategy { None, TextPattern, ValuePattern, Name };
 
-    static Candidate FindCaptionWindow(CaptionSourceChoice choice);
+    static std::vector<HWND> FindCaptionWindows(CaptionSourceChoice choice);
+    bool AttachWindow(HWND hwnd, SourceKind kind);
     ComPtr<IUIAutomationElement> ResolveTextElement(IUIAutomationElement* root, SourceKind kind);
     bool ExtractText(IUIAutomationElement* element, std::wstring& out);
     bool ProbeStrategy();

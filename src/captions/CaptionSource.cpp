@@ -8,6 +8,9 @@
 #include <vector>
 
 #include "CaptionSourceMatcher.h"
+#include "windows/ActiveTabPicker.h"
+#include "windows/UiaSupport.h"
+#include <QUrl>
 #include "Util.h"
 
 namespace {
@@ -44,8 +47,7 @@ std::wstring ProcessImageName(DWORD pid) {
 }
 
 struct EnumContext {
-    HWND       found = nullptr;
-    SourceKind kind = SourceKind::None;
+    std::vector<HWND> found;
     DWORD      selfPid = 0;
     CaptionSourceChoice choice = CaptionSourceChoice::WindowsLiveCaptions;
 };
@@ -67,11 +69,8 @@ BOOL CALLBACK EnumProc(HWND hwnd, LPARAM param) {
     const std::wstring title = ctx->choice == CaptionSourceChoice::Chrome && image == L"chrome.exe"
                                    ? ToLower(WindowTitle(hwnd)) : std::wstring{};
     if (caption_source_detail::IsWindowForChoice(ctx->choice, image, title)) {
-        ctx->found = hwnd;
-        ctx->kind = ctx->choice == CaptionSourceChoice::Chrome
-                        ? SourceKind::Chrome
-                        : SourceKind::WindowsLiveCaptions;
-        return FALSE;
+        ctx->found.push_back(hwnd);
+        if (ctx->choice == CaptionSourceChoice::WindowsLiveCaptions) return FALSE;
     }
     return TRUE;
 }
@@ -292,16 +291,16 @@ bool CaptionSource::ReadWithStrategy(std::wstring& out) {
     return received;
 }
 
-CaptionSource::Candidate CaptionSource::FindCaptionWindow(CaptionSourceChoice choice) {
+std::vector<HWND> CaptionSource::FindCaptionWindows(CaptionSourceChoice choice) {
     EnumContext ctx;
     ctx.selfPid = ::GetCurrentProcessId();
     ctx.choice = choice;
     ::EnumWindows(EnumProc, reinterpret_cast<LPARAM>(&ctx));
-    return Candidate{ctx.found, ctx.kind};
+    return ctx.found;
 }
 
 bool CaptionSource::WindowsLiveCaptionsWindowOpen() {
-    return FindCaptionWindow(CaptionSourceChoice::WindowsLiveCaptions).hwnd != nullptr;
+    return !FindCaptionWindows(CaptionSourceChoice::WindowsLiveCaptions).empty();
 }
 
 bool CaptionSource::LaunchWindowsLiveCaptions() {
@@ -321,18 +320,36 @@ bool CaptionSource::LaunchWindowsLiveCaptions() {
 bool CaptionSource::Attach(CaptionSourceChoice choice) {
     if (!m_automation && !Initialize()) return false;
 
-    const Candidate candidate = FindCaptionWindow(choice);
-    if (!candidate.hwnd) return false;
+    const auto kind = choice == CaptionSourceChoice::Chrome ? SourceKind::Chrome : SourceKind::WindowsLiveCaptions;
+    for (const auto hwnd : FindCaptionWindows(choice))
+        if (AttachWindow(hwnd, kind)) return true;
+    return false;
+}
 
+bool CaptionSource::AttachWindow(HWND hwnd, SourceKind kind) {
     ComPtr<IUIAutomationElement> root;
-    if (FAILED(m_automation->ElementFromHandle(candidate.hwnd, &root)) || !root) return false;
+    if (FAILED(m_automation->ElementFromHandle(hwnd, &root)) || !root) return false;
+    if (kind == SourceKind::Chrome) {
+        // A web page (including an installed web app) may have the exact bubble title.
+        wchar_t windowClass[128]{};
+        ::GetClassNameW(hwnd, windowClass, int(std::size(windowClass)));
+        ComPtr<IUIAutomationTreeWalker> walker;
+        if (FAILED(m_automation->get_ControlViewWalker(&walker)) || !walker) return false;
+        const auto ui = uia::scanBrowserUi(walker.Get(), root.Get());
+        const bool addressed = std::any_of(ui.documents.begin(), ui.documents.end(), [](const auto& doc) {
+            return !ActiveTabPicker::elementAddress(doc.Get()).isEmpty();
+        });
+        if (!caption_source_detail::IsChromeBubble(windowClass, ::GetWindowLongPtrW(hwnd, GWL_STYLE),
+                ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE), !ui.tabItems.empty() || !ui.edits.empty(), addressed))
+            return false;
+    }
 
-    ComPtr<IUIAutomationElement> text = ResolveTextElement(root.Get(), candidate.kind);
+    ComPtr<IUIAutomationElement> text = ResolveTextElement(root.Get(), kind);
     if (!text) return false;
 
     m_textElement = text;
-    m_sourceWindow = candidate.hwnd;
-    m_kind = candidate.kind;
+    m_sourceWindow = hwnd;
+    m_kind = kind;
     m_consecutiveFailures = 0;
 
     if (!ProbeStrategy()) {

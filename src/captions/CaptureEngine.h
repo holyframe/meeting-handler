@@ -22,8 +22,9 @@ struct CaptionUpdate final : QEvent {
 
 struct CaptionStatus final : QEvent {
     static QEvent::Type eventType();
-    explicit CaptionStatus(const std::wstring& message);
+    explicit CaptionStatus(const std::wstring& message, bool recordingError = false);
     std::wstring text;
+    bool recordingError;
 };
 
 // Owns the background polling thread that scrapes the caption window, merges
@@ -42,7 +43,7 @@ public:
     // Stop joins the producer before its receiver can be destroyed.
     bool Start(QObject* receiver, const std::wstring& transcriptPath, int pollIntervalMs,
                CaptionSourceChoice sourceChoice);
-    void Stop();
+    bool Stop();
     void SetPaused(bool paused);
 
     bool IsRunning() const { return m_running.load(std::memory_order_acquire); }
@@ -55,7 +56,8 @@ private:
     // Blocks until the caption text changes, the safety poll expires, or the
     // engine is stopped. Returns false only when asked to stop.
     bool AwaitChange();
-    void PostStatus(const std::wstring& text);
+    void PostStatus(const std::wstring& text, bool recordingError = false);
+    bool m_finalWriteFailed = false;
 
     // Measured: Windows 11 Live captions accepts a change subscription but never
     // raises an event, so polling is not a fallback there, it is the mechanism.

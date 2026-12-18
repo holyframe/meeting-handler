@@ -37,6 +37,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStyleHints>
+#include <QTime>
 #include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
@@ -196,7 +197,7 @@ CaptionPane::~CaptionPane() {
     m_audioThread.quit();
     m_audioThread.wait();
     qApp->removeNativeEventFilter(this);
-    m_engine.Stop();
+    stopRecording();
     discardPendingCaptions();
     if (m_windowPickDrag) FinishWindowPick(false);
     // The sidebar and transcript are siblings. Release any surviving tiles before their picker.
@@ -250,6 +251,11 @@ void CaptionPane::createControls() {
     pingToggle->setChecked(true);
     auto* formatting = createFormattingBar();
     layout->addWidget(formatting);
+    m_recordingWarning = new QLabel(this);
+    m_recordingWarning->setObjectName("recordingWarning");
+    m_recordingWarning->setWordWrap(true);
+    m_recordingWarning->hide();
+    layout->addWidget(m_recordingWarning);
     m_rows = new QSplitter(Qt::Vertical, this);
     m_rows->setObjectName("captionRows");
     m_rows->setChildrenCollapsible(false);
@@ -379,6 +385,18 @@ QWidget* CaptionPane::createFormattingBar() {
     m_spacingCombo->setFixedWidth(58);
     for (double spacing : {1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.75, 2.0, 2.5, 3.0})
         m_spacingCombo->addItem(QString::number(spacing));
+    auto* clock = new QLabel(bar);
+    clock->setObjectName("captionClock");
+    clock->setAccessibleName(tr("Local time"));
+    clock->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    const auto updateClock = [clock] {
+        clock->setText(QTime::currentTime().toString(QStringLiteral("hh:mm AP")));
+    };
+    updateClock();
+    auto* timer = new QTimer(clock);
+    connect(timer, &QTimer::timeout, clock, updateClock);
+    timer->start(1000);
+    row->insertWidget(0, clock);
     row->addStretch();
     return bar;
 }
@@ -511,13 +529,26 @@ bool CaptionPane::event(QEvent* event) {
         return true;
     }
     if (event->type() == CaptionStatus::eventType()) {
-        if (!m_windowsCaptionStartTimer.isActive()) {
-            if (!m_windowPickDrag) SetStatus(static_cast<CaptionStatus*>(event)->text);
+        auto* status = static_cast<CaptionStatus*>(event);
+        if (status->recordingError) {
+            SetStatus(status->text);
+            m_recordingWarning->setText(QString::fromStdWString(status->text));
+            m_recordingWarning->show();
+        } else if (!m_windowsCaptionStartTimer.isActive()) {
+            if (!m_windowPickDrag) SetStatus(status->text);
             UpdateListeningButton();
         }
         return true;
     }
     return QWidget::event(event);
+}
+
+void CaptionPane::stopRecording() {
+    if (!m_engine.Stop()) {
+        // The capture thread is joined. A queued status would be lost on teardown.
+        QMessageBox::warning(nullptr, tr("Transcript recording"),
+                             tr("The last captions could not be saved. The transcript may be incomplete."));
+    }
 }
 
 void CaptionPane::discardPendingCaptions() {
@@ -779,7 +810,8 @@ void CaptionPane::OnSettings() {
     ApplyTheme();
     if (previous != m_settings.captionSource) {
         m_windowsCaptionStartTimer.stop();
-        m_engine.Stop();
+        stopRecording();
+        m_recordingWarning->hide();
         discardPendingCaptions();
         m_view->Clear();
         const bool started = m_engine.Start(this, m_settings.ResolvedTranscriptPath(), m_settings.pollIntervalMs,

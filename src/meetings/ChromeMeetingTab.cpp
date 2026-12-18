@@ -228,8 +228,19 @@ bool ChromeMeetingTab::close(const ManagedMeeting& meeting, QString& error)
         visit.walker->GetNextSiblingElement(child.Get(), next.GetAddressOf());
         child = std::move(next);
     }
-    if (!closeButton || uia::readRuntimeId(selectedTab(visit.scan()).Get()) != meeting.tabRuntimeId ||
-        FAILED(closeButton->Invoke())) {
+    // The same tab can navigate elsewhere without changing its runtime ID.
+    // Verify the loaded page, independently of Chrome's cached tab metadata.
+    const auto closeUi = visit.scan();
+    const auto address = ActiveTabPicker::readWindowAddress(closeUi);
+    const auto documentId = uia::readRuntimeId(ActiveTabPicker::shownDocument(closeUi, address).Get());
+    if ((!visit.previousDocumentId.isEmpty() && visit.previousDocumentId == documentId) ||
+        !meeting.canClosePage(address, documentId) ||
+        uia::readRuntimeId(selectedTab(closeUi).Get()) != meeting.tabRuntimeId ||
+        !GetWindowThreadProcessId(hwnd, &pid) || pid != meeting.processId) {
+        error = "The page could not be verified as the original Zoom meeting. The tab was left open.";
+        return false;
+    }
+    if (!closeButton || FAILED(closeButton->Invoke())) {
         error = "Chrome could not close the selected meeting tab.";
         return false;
     }

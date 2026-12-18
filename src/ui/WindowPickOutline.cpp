@@ -3,9 +3,18 @@
 
 #include <dwmapi.h>
 #include <QPalette>
+#include <QPainterPath>
 #include <QRegion>
 
 namespace {
+QRegion frameShape(const QRect& rect, int radius) {
+    if (rect.isEmpty()) return {};
+    if (radius == 0) return QRegion(rect);
+    QPainterPath path;
+    path.addRoundedRect(QRectF(rect), radius, radius);
+    return QRegion(path.toFillPolygon().toPolygon());
+}
+
 bool placeAtFrame(HWND outline, const RECT& frame, HWND target, bool followTargetStack) {
     RECT current{};
     const bool inPlace = ::GetWindowRect(outline, &current) && ::EqualRect(&current, &frame);
@@ -18,9 +27,10 @@ bool placeAtFrame(HWND outline, const RECT& frame, HWND target, bool followTarge
 }
 }
 
-WindowPickOutline::WindowPickOutline(QWidget* owner)
+WindowPickOutline::WindowPickOutline(QWidget* owner, int cornerRadiusDip)
     : QWidget(owner, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
-                     Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus | Qt::NoDropShadowWindowHint) {
+                     Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus | Qt::NoDropShadowWindowHint),
+      m_cornerRadiusDip(cornerRadiusDip) {
     setObjectName("captionTargetOutline");
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -63,13 +73,17 @@ void WindowPickOutline::showAround(HWND target, bool followTargetStack) {
 }
 
 bool WindowPickOutline::setFrameRegion(HWND outline, const QSize& size) {
-    const int border = qMax(1, ::MulDiv(m_widthHundredths, ::GetDpiForWindow(outline), 100 * USER_DEFAULT_SCREEN_DPI));
-    if (isVisible() && size == m_regionSize && border == m_border) return true;
+    const UINT dpi = ::GetDpiForWindow(outline);
+    const int border = qMax(1, ::MulDiv(m_widthHundredths, dpi, 100 * USER_DEFAULT_SCREEN_DPI));
+    const int radius = qMin(::MulDiv(m_cornerRadiusDip, dpi, USER_DEFAULT_SCREEN_DPI),
+                            qMin(size.width(), size.height()) / 2);
+    if (isVisible() && size == m_regionSize && border == m_border && radius == m_radius) return true;
 
     // Shape the window in physical pixels. A fractional Qt scale must not round
     // a full-screen border onto the adjacent monitor or cover the target's interior.
     const QRect outer(QPoint(), size);
-    const QRegion ring = QRegion(outer).subtracted(outer.adjusted(border, border, -border, -border));
+    const QRect inner = outer.adjusted(border, border, -border, -border);
+    const QRegion ring = frameShape(outer, radius).subtracted(frameShape(inner, qMax(0, radius - border)));
     HRGN region = ring.toHRGN();
     if (!region) return false;
     if (!::SetWindowRgn(outline, region, TRUE)) {
@@ -78,5 +92,6 @@ bool WindowPickOutline::setFrameRegion(HWND outline, const QSize& size) {
     }
     m_regionSize = size;
     m_border = border;
+    m_radius = radius;
     return true;
 }

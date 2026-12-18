@@ -132,7 +132,8 @@ bool WindowsTop::updatePin(HWND hwnd, Window& window) {
     if (!setTopmost(hwnd, suspend ? window.originalTopmost : true)) return false;
     if (m_settings.highlight && !suspend && isTopmost(hwnd)) {
         if (!window.outline) {
-            window.outline = std::make_unique<WindowPickOutline>(nullptr);
+            constexpr int pinnedCornerRadiusDip = 8;
+            window.outline = std::make_unique<WindowPickOutline>(nullptr, pinnedCornerRadiusDip);
             window.outline->setObjectName("pinnedWindowBorder");
             window.outline->setAttribute(Qt::WA_QuitOnClose, false);
         }

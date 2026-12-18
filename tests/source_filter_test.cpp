@@ -28,6 +28,16 @@ int main() {
           "Windows selection rejects Chrome Live Caption");
     Check(Matches(CaptionSourceChoice::Chrome, L"chrome.exe", L"live caption"),
           "Chrome selection accepts a Chrome Live Caption window");
+    Check(!Matches(CaptionSourceChoice::Chrome, L"chrome.exe", L"live caption - google chrome") &&
+          !Matches(CaptionSourceChoice::Chrome, L"chrome.exe", L"how to turn on live caption"),
+          "Chrome selection ignores tab titles containing the bubble name");
+    using caption_source_detail::IsChromeBubble;
+    Check(IsChromeBubble(L"Chrome_WidgetWin_1", WS_POPUP, WS_EX_TOPMOST, false, false),
+          "Chrome selection accepts a caption popup");
+    Check(!IsChromeBubble(L"Chrome_WidgetWin_1", WS_POPUP, WS_EX_TOPMOST, true, false) &&
+          !IsChromeBubble(L"Chrome_WidgetWin_1", WS_POPUP, WS_EX_TOPMOST, false, true) &&
+          !IsChromeBubble(L"Chrome_WidgetWin_1", WS_OVERLAPPEDWINDOW, 0, false, false),
+          "Even an exact title cannot turn a browser window or web app into a bubble");
     Check(!Matches(CaptionSourceChoice::Chrome, L"livecaptions.exe",
                    L"live captions"),
           "Chrome selection rejects the Windows Live Captions window");

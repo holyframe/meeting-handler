@@ -1,4 +1,5 @@
 #include "ChromeWindowEnumerator.h"
+#include "WindowActivation.h"
 
 #include <QDir>
 #include <QFile>
@@ -17,10 +18,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <shobjidl.h>
-#include <shellapi.h>
-#include <propkey.h>
-#include <wrl/client.h>
 
 namespace
 {
@@ -276,14 +273,7 @@ QString ChromeWindowEnumerator::windowProfile(HWND window)
 {
     // A Chrome process can own windows for several profiles. Chrome sets the
     // taskbar AppUserModelID per window, independently of the process command line.
-    Microsoft::WRL::ComPtr<IPropertyStore> properties;
-    if (FAILED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(properties.GetAddressOf())))) return {};
-    PROPVARIANT value{};
-    QString id;
-    if (SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &value)) && value.vt == VT_LPWSTR)
-        id = QString::fromWCharArray(value.pwszVal);
-    PropVariantClear(&value);
-    return id;
+    return window_activation::applicationId(window);
 }
 
 QJsonArray ChromeWindowEnumerator::enumerateVisibleChromeWindows(DWORD processId)

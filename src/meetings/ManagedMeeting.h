@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QUuid>
+#include <QUrl>
 
 struct ManagedMeeting
 {
@@ -35,6 +36,7 @@ struct ManagedMeeting
     static ManagedMeeting fromTab(const QJsonObject& tab);
     bool isSameTab(const QJsonObject& tab) const;
     bool recognizesMeeting(const QJsonObject& tab) const;
+    bool canClosePage(const QUrl& address, const QString& documentId) const;
     bool hasKnownMicrophone() const
     {
         return microphone == Microphone::Muted || microphone == Microphone::Unmuted;

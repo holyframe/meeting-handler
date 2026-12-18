@@ -1,6 +1,7 @@
 #include "ZoomMeetingController.h"
 
 #include "ChromeMeetingTab.h"
+#include "ZoomAudioControl.h"
 #include "windows/UiaSupport.h"
 
 #include <QDeadlineTimer>
@@ -25,15 +26,8 @@ QJsonObject failure(const QString& error)
     };
 }
 
-// What the microphone control says about the meeting, named for the state Zoom
-// is in rather than for the action the button offers.
-enum class Microphone
-{
-    Unknown,
-    Muted,
-    Unmuted,
-    AudioNotConnected
-};
+using zoom_audio::Microphone;
+using zoom_audio::classifyButton;
 
 QString microphoneName(Microphone state)
 {
@@ -46,42 +40,33 @@ QString microphoneName(Microphone state)
     }
 }
 
-// Zoom labels the button with the action it performs, so "Unmute" means the
-// microphone is currently muted.
-Microphone classifyButton(const QString& name)
+int microphoneScore(IUIAutomation* automation, IUIAutomationTreeWalker* walker,
+                    IUIAutomationElement* document, IUIAutomationElement* button, const QString& name)
 {
-    const QString text = name.trimmed().toLower();
-
-    if (text.isEmpty())
-        return Microphone::Unknown;
-
-    if (text.startsWith("unmute") && !text.startsWith("unmute all"))
-        return Microphone::Muted;
-
-    // "Mute All" in the participants panel acts on everyone else.
-    if (text.startsWith("mute") && !text.startsWith("mute all"))
-        return Microphone::Unmuted;
-
-    if (text.contains("join audio") || text.contains("connect audio"))
-        return Microphone::AudioNotConnected;
-
-    return Microphone::Unknown;
-}
-
-// A button named exactly "Mute" or "Unmute", or one that names the microphone,
-// is the meeting control. Anything else that merely mentions muting is a weaker
-// match and is only used when nothing better is found.
-int matchStrength(const QString& name)
-{
-    const QString text = name.trimmed().toLower();
-
-    if (text == "mute" || text == "unmute")
-        return 3;
-
-    if (text.contains("microphone") || text.contains("my audio"))
-        return 2;
-
-    return 1;
+    bool toolbar = false;
+    ComPtr<IUIAutomationElement> current = button;
+    for (int level = 0; level < 32 && current; ++level) {
+        BOOL atDocument = FALSE;
+        if (FAILED(automation->CompareElements(current.Get(), document, &atDocument))) return 0;
+        if (atDocument) return zoom_audio::score(name, toolbar, false);
+        CONTROLTYPEID type = 0;
+        if (FAILED(current->get_CurrentControlType(&type))) return 0;
+        QString context = uia::readStringProperty(current.Get(), UIA_ClassNamePropertyId) + " " +
+                          uia::readStringProperty(current.Get(), UIA_AutomationIdPropertyId);
+        if (level) context += " " + uia::readStringProperty(current.Get(), UIA_NamePropertyId);
+        context = context.toLower();
+        if (type == UIA_ListItemControlTypeId || type == UIA_MenuItemControlTypeId ||
+            type == UIA_MenuControlTypeId || type == UIA_DocumentControlTypeId ||
+            context.contains("participant") || context.contains("roster") ||
+            context.contains("attendee") || context.contains("sidebar")) return 0;
+        toolbar |= type == UIA_ToolBarControlTypeId || context.contains("footer-button") ||
+                   context.contains("meeting-toolbar") || context.contains("meeting controls") ||
+                   context.contains("audio-button");
+        ComPtr<IUIAutomationElement> parent;
+        if (FAILED(walker->GetParentElement(current.Get(), parent.GetAddressOf()))) return 0;
+        current = std::move(parent);
+    }
+    return 0;
 }
 }
 
@@ -137,8 +122,9 @@ ComPtr<IUIAutomationElement> ZoomMeetingController::findMicrophoneButton(
     int count = 0;
     buttons->get_Length(&count);
 
-    ComPtr<IUIAutomationElement> best;
-    int bestStrength = 0;
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (FAILED(automation_->get_ControlViewWalker(walker.GetAddressOf())) || !walker) return {};
+    zoom_audio::Choice choice;
 
     for (int index = 0; index < count; ++index)
     {
@@ -152,14 +138,11 @@ ComPtr<IUIAutomationElement> ZoomMeetingController::findMicrophoneButton(
         if (classifyButton(name) == Microphone::Unknown)
             continue;
 
-        const int strength = matchStrength(name);
-        if (strength > bestStrength)
-        {
-            best = button;
-            bestStrength = strength;
-        }
+        choice.consider(index, microphoneScore(automation_.Get(), walker.Get(), document, button.Get(), name));
     }
 
+    ComPtr<IUIAutomationElement> best;
+    if (choice.index >= 0) buttons->GetElement(choice.index, best.GetAddressOf());
     return best;
 }
 
@@ -201,8 +184,10 @@ QJsonObject ZoomMeetingController::microphone(const ManagedMeeting& meeting, std
     auto state = classifyButton(name);
     if (!muted) return result({{"ok", state != Microphone::Unknown}, {"state", microphoneName(state)}, {"controlName", name}});
     const auto wanted = *muted ? Microphone::Muted : Microphone::Unmuted;
-    if (!tab.current()) return result(failure("The selected Chrome meeting changed before the microphone action."));
-    // Zoom can rerender its toolbar or change mute state while Chrome is being raised.
+    const auto currentButton = buttonInMeeting();
+    BOOL same = FALSE;
+    if (!currentButton || FAILED(automation_->CompareElements(button.Get(), currentButton.Get(), &same)) || !same)
+        return result(failure("The meeting or its microphone control changed. Check the Zoom toolbar and try again."));
     name = uia::readStringProperty(button.Get(), UIA_NamePropertyId);
     state = classifyButton(name);
     if (state == wanted) return result({{"ok", true}, {"verified", true}, {"changed", false},

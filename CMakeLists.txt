@@ -18,6 +18,7 @@ endif()
 # The executable and the regression tests link the same application code.
 add_library(meeting_handler_core STATIC
     src/ui/AudioLevelControl.cpp
+    src/ui/AppLauncher.cpp
     src/ui/MeetingHandlerWindow.cpp
     src/ui/PingStatusPanel.cpp
     src/ui/CaptionPane.cpp
@@ -45,6 +46,7 @@ add_library(meeting_handler_core STATIC
     src/windows/ActiveTabPicker.cpp
     src/windows/ActiveWindowFollower.cpp
     src/windows/ChromeWindowEnumerator.cpp
+    src/windows/LauncherApp.cpp
     src/windows/UiaSupport.cpp
     src/windows/UiaTreeInspector.cpp
     src/windows/UiaWorker.cpp
@@ -119,10 +121,14 @@ if(BUILD_TESTING)
         -o -,txt -o controller-results.xml,junitxml)
     set_tests_properties(controller.regressions PROPERTIES TIMEOUT 90)
 
+    add_executable(LauncherFixture WIN32 tests/LauncherFixture.cpp "${app_resources}/app.rc")
+    target_include_directories(LauncherFixture PRIVATE resources)
     add_executable(WorkspaceTests tests/WorkspaceTests.cpp "${app_resources}/app.rc")
+    add_dependencies(WorkspaceTests LauncherFixture)
     set_target_properties(WorkspaceTests PROPERTIES AUTOMOC ON)
     target_link_libraries(WorkspaceTests PRIVATE meeting_handler_core Qt6::Test)
     if(MSVC)
+        target_link_options(LauncherFixture PRIVATE /MANIFEST:NO)
         target_link_options(WorkspaceTests PRIVATE /MANIFEST:NO)
     endif()
     add_test(NAME workspace.stack COMMAND WorkspaceTests -platform windows

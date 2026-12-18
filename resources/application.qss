@@ -30,6 +30,21 @@ QComboBox QAbstractItemView, QFileDialog QAbstractItemView, QMenu {
 QSplitter::handle { background: palette(alternate-base); }
 QSplitter::handle:hover { background: palette(mid); }
 
+/* Application launcher */
+QWidget#appLauncher { background: palette(base); border-right: 1px solid palette(mid); }
+QListWidget#pinnedApplications, QListWidget#installedApplications {
+    color: palette(text); background: palette(base); border: none; outline: none;
+}
+QListWidget#pinnedApplications::item, QListWidget#installedApplications::item {
+    border: 1px solid transparent; border-radius: 5px; margin: 2px;
+}
+QListWidget#installedApplications::item { padding: 3px 6px; }
+QListWidget#pinnedApplications::item:hover, QListWidget#installedApplications::item:enabled:hover {
+    background: palette(midlight);
+}
+QListWidget#pinnedApplications::item:selected:active { border-color: palette(link); }
+QListWidget#installedApplications::item:selected { color: palette(text); background: palette(highlight); }
+
 /* Caption toolbar, targets, and audio controls */
 QWidget#captionSidebar, QWidget#captionToolbar, QWidget#captionFormattingBar, QWidget#captionTargets,
 QWidget#targetViewport, QScrollArea#targetScroll, QFrame#collapseBar { background: palette(alternate-base); }
@@ -122,6 +137,7 @@ QPlainTextEdit#appLog, QPlainTextEdit#diagnosticsText {
 }
 
 /* Warning surfaces keep their contrasting foreground in every theme. */
+QLabel#recordingWarning { background: theme(warning-background); color: palette(bright-text); padding: 5px; }
 QFrame#meetingCard[unmuted="true"], QFrame#meetingCardActive[unmuted="true"],
 QWidget#pingStatusPanel[warning="true"], QWidget#pingStatusPanel[warning="true"] QPlainTextEdit#pingOutput {
     background: theme(warning-background);

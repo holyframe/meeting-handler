@@ -18,7 +18,8 @@ QEvent::Type CaptionStatus::eventType() {
     return type;
 }
 
-CaptionStatus::CaptionStatus(const std::wstring& message) : QEvent(eventType()), text(message) {}
+CaptionStatus::CaptionStatus(const std::wstring& message, bool failed)
+    : QEvent(eventType()), text(message), recordingError(failed) {}
 
 CaptureEngine::~CaptureEngine() { Stop(); }
 
@@ -55,7 +56,7 @@ bool CaptureEngine::Start(QObject* receiver, const std::wstring& transcriptPath,
     return true;
 }
 
-void CaptureEngine::Stop() {
+bool CaptureEngine::Stop() {
     if (m_stopEvent) ::SetEvent(m_stopEvent);
     if (m_thread.joinable()) m_thread.join();
     if (m_stopEvent) {
@@ -72,6 +73,7 @@ void CaptureEngine::Stop() {
     }
     m_running.store(false, std::memory_order_release);
     m_sourceWindow.store(nullptr, std::memory_order_release);
+    return !std::exchange(m_finalWriteFailed, false);
 }
 
 void CaptureEngine::SetPaused(bool paused) {
@@ -106,8 +108,8 @@ bool CaptureEngine::AwaitChange() {
     return true;
 }
 
-void CaptureEngine::PostStatus(const std::wstring& text) {
-    if (m_receiver) QCoreApplication::postEvent(m_receiver, new CaptionStatus(text));
+void CaptureEngine::PostStatus(const std::wstring& text, bool recordingError) {
+    if (m_receiver) QCoreApplication::postEvent(m_receiver, new CaptionStatus(text, recordingError));
 }
 
 void CaptureEngine::Run(std::wstring transcriptPath) {
@@ -122,7 +124,7 @@ void CaptureEngine::Run(std::wstring transcriptPath) {
     }
 
     if (!transcriptPath.empty() && !m_store.Open(transcriptPath)) {
-        PostStatus(L"Could not open transcript file; continuing without saving.");
+        PostStatus(L"Could not start automatic recording. Use Save to keep the visible captions.", true);
     }
 
     size_t     flushedLines = 0;
@@ -186,9 +188,14 @@ void CaptureEngine::Run(std::wstring transcriptPath) {
                 // Commit only the lines that have scrolled out of the caption
                 // window, since anything still visible may yet be revised.
                 const size_t stable = m_merger.StableLineCount();
-                if (stable > flushedLines) {
-                    m_store.AppendLines(lines, flushedLines, stable);
-                    flushedLines = stable;
+                if (m_store.IsOpen() && stable > flushedLines) {
+                    if (m_store.AppendLines(lines, flushedLines, stable)) {
+                        flushedLines = stable;
+                    } else {
+                        // Some bytes may have reached disk. Retrying the batch could duplicate them.
+                        m_store.Close();
+                        PostStatus(L"Automatic recording stopped. Use Save to keep the visible captions.", true);
+                    }
                 }
             }
         }
@@ -199,10 +206,9 @@ void CaptureEngine::Run(std::wstring transcriptPath) {
     // The tail is still "unstable" by the scroll heuristic, but the session is
     // over, so write whatever is left.
     const std::vector<std::wstring>& lines = m_merger.Lines();
-    if (flushedLines < lines.size()) {
-        m_store.AppendLines(lines, flushedLines, lines.size());
-    }
-    m_store.Close();
+    if (m_store.IsOpen() && flushedLines < lines.size())
+        m_finalWriteFailed = !m_store.AppendLines(lines, flushedLines, lines.size());
+    if (!m_store.Close()) m_finalWriteFailed = true;
     m_source.Shutdown();
 
     if (SUCCEEDED(comInit)) ::CoUninitialize();

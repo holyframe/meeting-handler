@@ -2,6 +2,12 @@
 
 Meeting Handler is a C++20 Windows app. Its Qt Widgets window has three resizable columns. From left to right, these hold the caption targets, the meeting controls, and the live transcript with its toolbar. Collapsing Meetings shrinks the window and preserves both neighboring panes' widths. When maximized, the Caption Target sidebar takes the freed space. Click the five dots centered on the thin vertical splitter to expand Meetings. Drag the splitter above or below the dots to resize the sidebar and transcript. The Log button on the transcript toolbar opens the shared activity log in a separate window.
 
+Click **+** on the far left to pin an installed application or browse for a local executable. Click its icon to open it or restore an existing window. When several windows match, choose one by title. The launcher places the app directly above Meeting Handler on the same monitor. If it won't fit above, the launcher uses the nearest space beside or below. It restores maximized apps and can shrink a resizable window to fit. Meeting Handler keeps its Always on Top setting.
+
+Click the same icon again to minimize its window, then click again to restore it. While shown through the launcher, the selected window follows Meeting Handler to its monitor and stays above other Always on Top apps, with Meeting Handler above it. Minimizing the window releases the temporary Always on Top settings.
+
+Drag icons to reorder them. Right-click an icon to **Unpin** it or request **Open new window**. Single-instance apps may reuse their current window. Pins and their order are saved in `MeetingHandler.ini`.
+
 Font, size, and line spacing sit above the transcript. In **Settings → General → Sound output**, choose the speakers or headphones you want to control, or select **Windows default** to follow the system playback device. Below the transcript, the speaker icon mutes or unmutes that output, the slider adjusts its volume, and the bar shows its playback activity. Meeting Handler remembers a selected device when you disconnect and reconnect it.
 
 Use **Auto Copy** next to **Press Enter** on the transcript toolbar to turn automatic clipboard updates on or off. Meeting Handler remembers your choice. With **Settings → General → Automatically copy highlighted captions** enabled, highlighting transcript text copies it to the Windows clipboard. Corrections and new words inside the highlight update the copy. Copying something else pauses those updates. Select the captions again to resume. **Ctrl+C** in the transcript also works when Auto Copy is off.

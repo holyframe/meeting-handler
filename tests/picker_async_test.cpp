@@ -98,6 +98,23 @@ struct Gate {
     void Open() { released.set_value(); }
 };
 
+void CaptionDeliveryRechecksFocus() {
+    int injections = 0;
+    const auto inject = [&](const std::vector<INPUT>& events) {
+        ++injections;
+        return !events.empty();
+    };
+    const auto lost = [] { return false; };
+    Check(DeliverKeys(L"caption", false, lost, inject) == KeyDelivery::FocusLost && !injections,
+          "fallback typing stops if the original field loses focus");
+    Check(DeliverKeys(L"caption", true, lost, inject) == KeyDelivery::FocusLost && !injections,
+          "fallback typing and submission stop together after a target switch");
+    Check(DeliverKeys(L"", true, lost, inject) == KeyDelivery::FocusLost && !injections,
+          "Enter is suppressed if focus changed after an atomic caption insertion");
+    Check(DeliverKeys(L"caption", true, [] { return true; }, inject) == KeyDelivery::Delivered && injections == 1,
+          "a verified field receives a single batch of key events");
+}
+
 void BusyWorkerAndCache() {
     Gate gate;
     WebInputPicker picker;
@@ -339,6 +356,7 @@ void TargetListSelectionAndRemoval() {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    CaptionDeliveryRechecksFocus();
     BusyWorkerAndCache();
     ActiveScanAndWindowSwitch();
     Cancellation();

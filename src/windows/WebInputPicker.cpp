@@ -223,7 +223,7 @@ bool InjectEvents(const std::vector<INPUT>& events) {
 // needs this only for Enter; unsupported editors fall back to the full caption.
 // Keeping Enter in the fallback's text batch closes the focus gap that can
 // otherwise leave a caption in the field without submitting it.
-bool AppendWithKeyboard(const std::wstring& text, bool pressEnter) {
+std::vector<INPUT> AppendKeyEvents(const std::wstring& text, bool pressEnter) {
     std::vector<INPUT> events;
     events.reserve(text.size() * 2 + 24);
     AddModifierReleases(events);
@@ -247,7 +247,17 @@ bool AppendWithKeyboard(const std::wstring& text, bool pressEnter) {
         AddVirtualKey(events, VK_RETURN);
         AddVirtualKey(events, VK_RETURN, true);
     }
-    return InjectEvents(events);
+    return events;
+}
+
+enum class KeyDelivery { Delivered, FocusLost, Failed };
+
+template <typename Ready, typename Inject>
+KeyDelivery DeliverKeys(const std::wstring& text, bool pressEnter, Ready ready, Inject inject) {
+    if (text.empty() && !pressEnter) return KeyDelivery::Delivered;
+    const auto events = AppendKeyEvents(text, pressEnter);
+    if (!ready()) return KeyDelivery::FocusLost;
+    return inject(events) ? KeyDelivery::Delivered : KeyDelivery::Failed;
 }
 
 // Long enough for a newly selected tab to lay itself out before validation.
@@ -779,6 +789,21 @@ struct PickerAutomation {
                IsSameOrDescendant(focused.Get(), selected.input.Get());
     }
 
+    bool ReadyToSend() {
+        DWORD pid = 0;
+        if (!::GetWindowThreadProcessId(selected.hwnd, &pid) || pid != selected.processId ||
+            !window_activation::isForeground(selected.hwnd)) return false;
+        if (selected.browserTab) {
+            ComPtr<IUIAutomationSelectionItemPattern> tab;
+            BOOL selectedNow = FALSE;
+            if (FAILED(selected.browserTab->GetCurrentPatternAs(UIA_SelectionItemPatternId,
+                        IID_PPV_ARGS(tab.GetAddressOf()))) || !tab ||
+                FAILED(tab->get_CurrentIsSelected(&selectedNow)) || !selectedNow) return false;
+        }
+        // UIA queries cross process boundaries. Check the foreground again last.
+        return ExactInputIsAvailable() && ExactInputHasFocus() && window_activation::isForeground(selected.hwnd);
+    }
+
     bool WaitForExactInputFocus() {
         return WaitUntil([this] { return ExactInputHasFocus(); }, kFocusTimeoutMs);
     }
@@ -850,6 +875,10 @@ struct PickerAutomation {
 
         std::wstring combined = previousText;
         combined += appendedText;
+        if (!ReadyToSend()) {
+            error = L"The picked input lost focus. The caption was not sent.";
+            return AtomicAppendResult::Failed;
+        }
         BSTR value = ::SysAllocStringLen(combined.data(), static_cast<UINT>(combined.size()));
         const HRESULT set = value ? pattern->SetValue(value) : E_OUTOFMEMORY;
         ::SysFreeString(value);
@@ -858,11 +887,6 @@ struct PickerAutomation {
             // let Chromium drain the renderer work it triggered before a
             // possible Enter key follows.
             WaitForMessagesProcessed(selected.hwnd);
-            if (!WaitForExactInputFocus()) {
-                error = L"The exact picked input lost focus while the caption was being "
-                        L"inserted. Pick it again before retrying.";
-                return AtomicAppendResult::Failed;
-            }
             keyboardText.clear();
             return AtomicAppendResult::Ready;
         }
@@ -994,21 +1018,30 @@ struct PickerAutomation {
         // one renderer operation and dispatches input/change events. Editors
         // that cannot set values atomically retain the compatible full-key
         // path. Enter remains a real key event in either case.
-        if ((!keyboardText.empty() || pressEnter) &&
-            !AppendWithKeyboard(keyboardText, pressEnter)) {
+        const auto keys = DeliverKeys(keyboardText, pressEnter, [this] { return ReadyToSend(); }, InjectEvents);
+        if (keys == KeyDelivery::FocusLost) {
+            if (atomic == AtomicAppendResult::Ready) {
+                message = L"The caption was inserted, but focus changed. Enter was not sent. Check the draft.";
+                return WebInputSendResult::SubmissionUnconfirmed;
+            }
+            message = L"The picked tab or input lost focus. The caption was not sent.";
+            return WebInputSendResult::Failed;
+        }
+        if (keys == KeyDelivery::Failed) {
             message = pressEnter
                           ? L"Windows could not append the caption and press Enter in the picked "
                             L"input. An elevated target may require this app to run as "
                             L"administrator."
                           : L"Windows could not append the caption in the picked input. An elevated "
                             L"target may require this app to run as administrator.";
-            return WebInputSendResult::Failed;
+            return atomic == AtomicAppendResult::Ready ? WebInputSendResult::SubmissionUnconfirmed
+                                                        : WebInputSendResult::Failed;
         }
         WaitForMessagesProcessed(selected.hwnd);
         if (!window_activation::isForeground(selected.hwnd)) {
             message = L"The picked window lost focus while the caption was being delivered. "
                       L"Check it before retrying.";
-            return WebInputSendResult::Failed;
+            return WebInputSendResult::SubmissionUnconfirmed;
         }
 
         if (pressEnter) {

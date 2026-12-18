@@ -1,5 +1,6 @@
 #include "ui/MeetingControllerPane.h"
 #include "ui/MeetingHandlerWindow.h"
+#include "meetings/ZoomAudioControl.h"
 #include "ui/PingStatusPanel.h"
 #include "ui/WindowsTop.h"
 #include "ui/AppTheme.h"
@@ -483,7 +484,46 @@ private slots:
         QCOMPARE(pane.meetings_.first().tabRuntimeId, "test-tab");
     }
 
-    void closeTabInIsolatedChromeWindow()
+    void closeRequiresOriginalZoomPage()
+    {
+        ManagedMeeting meeting;
+        const QUrl zoom("https://us02web.zoom.us/wc/123456789/join");
+        QVERIFY(!meeting.canClosePage(zoom, "doc"));
+        meeting.documentRuntimeId = "doc";
+        QVERIFY(meeting.canClosePage(zoom, "doc"));
+        QVERIFY(!meeting.canClosePage(zoom, "other"));
+        QVERIFY(!meeting.canClosePage(QUrl("https://example.org"), "doc"));
+        meeting.meetingId = "123456789";
+        QVERIFY(meeting.canClosePage(zoom, "reload"));
+        QVERIFY(!meeting.canClosePage(QUrl("https://zoom.us/j/123456780"), "doc"));
+        QVERIFY(!meeting.canClosePage(QUrl("https://example.org/j/123456789"), "doc"));
+        meeting.meetingId.clear();
+        meeting.personalRoom = "zoom.us/my/room";
+        QVERIFY(meeting.canClosePage(QUrl("https://zoom.us/my/room/"), "reload"));
+        QVERIFY(!meeting.canClosePage(QUrl("https://zoom.us/my/other"), "doc"));
+    }
+
+    void microphoneIgnoresParticipantsAndAmbiguity()
+    {
+        using namespace zoom_audio;
+        QCOMPARE(classifyButton("Unmute my audio (Alt+A)"), Microphone::Muted);
+        QCOMPARE(classifyButton("Mute (Alt + A)"), Microphone::Unmuted);
+        QCOMPARE(classifyButton("Join Audio"), Microphone::AudioNotConnected);
+        for (const auto* name : {"Mute All", "Unmute all", "Mute Alex", "Mute Alex's microphone", "Unmute John"})
+            QCOMPARE(classifyButton(name), Microphone::Unknown);
+        Choice choice;
+        choice.consider(0, score("Mute", false, true));
+        QCOMPARE(choice.index, -1);
+        choice.consider(1, score("Unmute", false, false));
+        choice.consider(2, score("Mute", false, false));
+        QCOMPARE(choice.index, -1);
+        choice.consider(3, score("Mute", true, false));
+        QCOMPARE(choice.index, 3);
+        choice.consider(4, score("Unmute", true, false));
+        QCOMPARE(choice.index, -1);
+    }
+
+    void refusesUnrelatedPageInIsolatedChromeWindow()
     {
         const QString executable = qEnvironmentVariable("MEETING_HANDLER_TEST_CHROME");
         if (executable.isEmpty()) QSKIP("Set MEETING_HANDLER_TEST_CHROME to run the desktop Chrome integration test.");
@@ -528,6 +568,7 @@ private slots:
             if (sibling.value("selected").toBool()) break;
         } while (!startup.hasExpired());
         QVERIFY2(sibling.value("selected").toBool(), QJsonDocument(tabs).toJson().constData());
+        target.insert("meetingId", "123456789");
         pane.meetings_.append(ManagedMeeting::fromTab(target));
         pane.refreshMeetingCards();
         auto* close = pane.meetingCards_.first()->findChild<QPushButton*>("cardCloseButton");
@@ -536,12 +577,14 @@ private slots:
         close->click();
         QTRY_COMPARE_WITH_TIMEOUT(closed.size(), 1, 15000);
         const auto result = closed.first().first().toJsonObject();
-        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("error").toString()));
-        pane.onMeetingTabClosed(result);
-        QVERIFY(pane.meetings_.isEmpty());
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY2(result.value("error").toString().contains("original Zoom meeting"),
+                 qPrintable(result.value("error").toString()));
         tabs = fixtureTabs();
-        QCOMPARE(tabs.size(), 1);
-        QCOMPARE(tabs.first().toObject().value("tabRuntimeId"), sibling.value("tabRuntimeId"));
+        QCOMPARE(tabs.size(), 2);
+        for (const auto& tab : tabs)
+            if (tab.toObject().value("selected").toBool())
+                QCOMPARE(tab.toObject().value("tabRuntimeId"), sibling.value("tabRuntimeId"));
     }
 
     void reordersMeetingsByDragTarget()

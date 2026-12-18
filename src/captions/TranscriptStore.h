@@ -20,16 +20,15 @@ public:
 
     // Opens (or creates) the file for appending and writes a session header.
     bool Open(const std::wstring& path);
-    void Close();
+    bool Close();
 
     bool IsOpen() const { return m_file != INVALID_HANDLE_VALUE; }
     const std::wstring& Path() const { return m_path; }
 
-    void AppendLines(const std::vector<std::wstring>& lines, size_t begin, size_t end);
-    void Flush();
+    bool AppendLines(const std::vector<std::wstring>& lines, size_t begin, size_t end);
 
 private:
-    void WriteUtf8(std::wstring_view text);
+    bool WriteUtf8(std::wstring_view text);
 
     HANDLE       m_file = INVALID_HANDLE_VALUE;
     std::wstring m_path;

@@ -1,6 +1,22 @@
 #include "WindowActivation.h"
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <propkey.h>
+#include <wrl/client.h>
 
 namespace window_activation {
+QString applicationId(HWND window)
+{
+    Microsoft::WRL::ComPtr<IPropertyStore> properties;
+    if (FAILED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(properties.GetAddressOf())))) return {};
+    PROPVARIANT value{};
+    QString id;
+    if (SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &value)) && value.vt == VT_LPWSTR)
+        id = QString::fromWCharArray(value.pwszVal);
+    PropVariantClear(&value);
+    return id;
+}
+
 bool isForeground(HWND window)
 {
     const HWND foreground = GetForegroundWindow();

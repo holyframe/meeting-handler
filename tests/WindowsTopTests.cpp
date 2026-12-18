@@ -89,8 +89,15 @@ private slots:
         HRGN region = ::CreateRectRgn(0, 0, 0, 0);
         QVERIFY(::GetWindowRgn(handle(*border), region) != ERROR);
         const bool ring = ::PtInRegion(region, thickness - 1, 40) && !::PtInRegion(region, thickness, 40);
+        RECT bounds{};
+        ::GetRgnBox(region, &bounds);
+        const bool rounded = !::PtInRegion(region, 0, 0) && !::PtInRegion(region, bounds.right - 1, 0) &&
+                             !::PtInRegion(region, 0, bounds.bottom - 1) &&
+                             !::PtInRegion(region, bounds.right - 1, bounds.bottom - 1);
+        const bool cornerStroke = ::PtInRegion(region, thickness, thickness / 2);
         ::DeleteObject(region);
         QVERIFY(ring);
+        QVERIFY(rounded && cornerStroke);
         source.showMaximized();
         QTRY_VERIFY(!hasStyle(hwnd, WS_EX_TOPMOST));
         QVERIFY(!toolWindow("pinnedWindowBorder"));

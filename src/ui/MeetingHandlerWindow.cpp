@@ -1,4 +1,5 @@
 #include "MeetingHandlerWindow.h"
+#include "AppLauncher.h"
 #include "CaptionPane.h"
 #include "AppTheme.h"
 #include "MeetingControllerPane.h"
@@ -52,7 +53,7 @@ MeetingHandlerWindow::MeetingHandlerWindow(const Settings& captionSettings, QSet
 
     auto* workspace = new QWidget(this);
     workspace->setObjectName("workspace");
-    auto* column = new QVBoxLayout(workspace);
+    auto* column = new QHBoxLayout(workspace);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
 
@@ -89,6 +90,7 @@ MeetingHandlerWindow::MeetingHandlerWindow(const Settings& captionSettings, QSet
     columns_->setStretchFactor(0, 0);
     columns_->setStretchFactor(1, 0);
     columns_->setStretchFactor(2, 1);
+    column->addWidget(new AppLauncher(layout, workspace));
     column->addWidget(columns_, 1);
     setCentralWidget(workspace);
     if (layout.value("meetingsCollapsed").toBool())
@@ -128,6 +130,13 @@ MeetingHandlerWindow::MeetingHandlerWindow(const Settings& captionSettings, QSet
     const QSize available = screen()->availableGeometry().size() - QSize(16, 48);
     resize(QSize(1200, 900).boundedTo(available));
     const bool restored = restoreGeometry(layout.value("geometry").toByteArray());
+    if (restored && !layout.contains("launcher/width")) {
+        if (pendingNormalSize_.isEmpty())
+            pendingNormalSize_ = isMaximized() || isFullScreen() ? normalGeometry().size() : size();
+        if (!pendingNormalSize_.isEmpty())
+            pendingNormalSize_.setWidth(qMin(screen()->availableGeometry().width(),
+                                             pendingNormalSize_.width() + AppLauncher::railWidth));
+    }
     if (restored && controller_->meetingsCollapsed()) {
         // Older layouts saved a 48-pixel rail between two six-pixel splitter handles.
         const int oldSpan = layout.value("collapsedDividerWidth", 48 + 2 * 6).toInt();
@@ -152,6 +161,7 @@ MeetingHandlerWindow::MeetingHandlerWindow(const Settings& captionSettings, QSet
     }
     connect(qApp, &QCoreApplication::aboutToQuit, this, [this, &layout] {
         layout.setValue("geometry", saveGeometry());
+        layout.setValue("launcher/width", AppLauncher::railWidth);
         layout.setValue("meetingsCollapsed", controller_->meetingsCollapsed());
         layout.setValue("meetingColumnWidth", meetingColumnWidth_);
         if (controller_->meetingsCollapsed()) layout.setValue("collapsedDividerWidth", columns_->handleWidth());
@@ -188,7 +198,7 @@ void MeetingHandlerWindow::updateMinimumWidth() {
     const int meetingsMin = controller_->meetingsCollapsed() ? 0 : controller_->minimumWidth();
     const int columnsMinimum = columns_->widget(0)->minimumWidth() + meetingsMin
         + columns_->widget(2)->minimumWidth() + splitterHandlesWidth();
-    setMinimumWidth(columnsMinimum);
+    setMinimumWidth(columnsMinimum + AppLauncher::railWidth);
 }
 
 int MeetingHandlerWindow::maximizedSidebarExtra() const {
@@ -213,7 +223,7 @@ void MeetingHandlerWindow::applyMeetingsToggle() {
             pendingNormalSize_.rwidth() += collapsed ? -widthChange : widthChange;
         }
     } else {
-        resize(widthsBeforeToggle_.first() + middle + transcript + splitterHandlesWidth(), height());
+        resize(AppLauncher::railWidth + widthsBeforeToggle_.first() + middle + transcript + splitterHandlesWidth(), height());
     }
     centralWidget()->layout()->activate();
     setColumnWidths(columns_->width() - splitterHandlesWidth() - middle - transcript);

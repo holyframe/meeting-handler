@@ -1,4 +1,5 @@
 #include "ui/MeetingHandlerWindow.h"
+#include "ui/AppLauncher.h"
 #include "ui/MeetingControllerPane.h"
 #include "ui/AudioLevelControl.h"
 #include "ui/CaptionPane.h"
@@ -22,6 +23,7 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -29,7 +31,9 @@
 #include <QProgressBar>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSignalSpy>
@@ -37,10 +41,12 @@
 #include <QSplitter>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTime>
 #include <QTimer>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QWheelEvent>
+#include <dwmapi.h>
 
 namespace {
 QRect boundsIn(QWidget* widget, QWidget* parent) {
@@ -118,6 +124,12 @@ void verifyColumnsFit(QWidget* workspace) {
     auto* controller = workspace->findChild<MeetingControllerPane*>();
     QVERIFY(columns && sidebar && captions && controller);
     QVERIFY(!workspace->findChild<QWidget*>("windowDragStrip"));
+    auto* launcher = workspace->findChild<QWidget*>("appLauncher");
+    auto* add = workspace->findChild<QToolButton*>("pinApplication");
+    QVERIFY(launcher && launcher->isVisible() && add && add->isVisible());
+    QCOMPARE(launcher->geometry(), QRect(0, 0, AppLauncher::railWidth, workspace->height()));
+    QCOMPARE(columns->x(), launcher->geometry().right() + 1);
+    QCOMPARE(add->cursor().shape(), Qt::PointingHandCursor);
     QCOMPARE(boundsIn(columns, workspace).top(), 0);
     auto* picker = sidebar->findChild<QToolButton*>("pickCaptionTarget");
     auto* more = sidebar->findChild<QToolButton*>("showPingStatus");
@@ -158,7 +170,7 @@ void verifyColumnsFit(QWidget* workspace) {
         QCOMPARE(meetingHeader->height(), formatting->height());
         QCOMPARE(boundsIn(meetingHeader, workspace).top(), headerRect.top());
     }
-    QCOMPARE(captions->geometry().right() + 1, workspace->width());
+    QCOMPARE(boundsIn(captions, workspace).right() + 1, workspace->width());
     QCOMPARE(sidebar->height(), columns->height());
     QCOMPARE(captions->height(), columns->height());
     auto* view = captions->findChild<CaptionView*>();
@@ -177,7 +189,7 @@ void verifyColumnsFit(QWidget* workspace) {
     QCOMPARE(boundsIn(view, captions).topLeft(), QPoint(0, formatting->height()));
     QCOMPARE(boundsIn(view, captions).right(), captions->rect().right());
     QCOMPARE(boundsIn(toolbar, captions).bottom(), captions->rect().bottom());
-    verifyControlsFit(formatting, {"captionFont", "captionSize", "captionSpacing"});
+    verifyControlsFit(formatting, {"captionClock", "captionFont", "captionSize", "captionSpacing"});
     verifyControlsFit(toolbar, {"sendCaption", "pressEnter", "toggleListening", "saveCaptions", "clearCaptions",
                                 "captionPreferences", "toggleActivityLog", "speakerMute", "speakerVolume",
                                 "speakerPeak", "speakerPercent", "speakerDeviceName"});
@@ -201,6 +213,229 @@ void verifyColumnsFit(QWidget* workspace) {
 class WorkspaceTests : public QObject {
     Q_OBJECT
 private slots:
+    void launcherRestoresPinsAndPositionsWindow() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto path = temp.filePath("LauncherFixture.exe");
+        QVERIFY(QFile::copy(QCoreApplication::applicationDirPath() + "/LauncherFixture.exe", path));
+        const auto target = LauncherApp::fromExecutable(path);
+        QVERIFY(!target.id.isEmpty());
+        QVERIFY(LauncherApp::fromExecutable(QCoreApplication::applicationFilePath()).id.isEmpty());
+        QVERIFY(LauncherApp::fromExecutable(path + " --anything").id.isEmpty());
+        QVERIFY(LauncherApp::fromExecutable("relative.exe").id.isEmpty());
+        QSettings settings(temp.filePath("layout.ini"), QSettings::IniFormat);
+        const auto missing = "exe:" + temp.filePath("removed.exe");
+        settings.setValue("launcher/pins", QStringList{missing, target.id, target.id});
+        WindowsTop top;
+        QWidget competitor(nullptr, Qt::Window | Qt::WindowStaysOnTopHint);
+        competitor.setGeometry(50, 80, 200, 100);
+        competitor.show();
+        QWidget owner;
+        owner.setGeometry(100, 260, 560, 350);
+        {
+            AppLauncher launcher(settings, &owner);
+            auto* list = launcher.findChild<QListWidget*>("pinnedApplications");
+            QVERIFY(list);
+            QCOMPARE(list->count(), 2);
+            QVERIFY(list->model()->moveRow({}, 1, {}, 0));
+            QCOMPARE(settings.value("launcher/pins").toStringList(), QStringList({target.id, missing}));
+        }
+        AppLauncher launcher(settings, &owner);
+        launcher.resize(AppLauncher::railWidth, owner.height());
+        auto* list = launcher.findChild<QListWidget*>("pinnedApplications");
+        QVERIFY(list);
+        QCOMPARE(list->count(), 2);
+        QCOMPARE(list->item(0)->toolTip(), "LauncherFixture");
+        QVERIFY(!list->item(0)->icon().isNull());
+        QCOMPARE(list->viewport()->cursor().shape(), Qt::PointingHandCursor);
+        owner.show();
+        owner.activateWindow();
+        QVERIFY(QTest::qWaitForWindowExposed(&owner));
+        const auto hwnd = reinterpret_cast<HWND>(owner.winId());
+        QVERIFY(top.setPinned(hwnd, true).isEmpty());
+        auto cleanup = qScopeGuard([&] {
+            for (const auto& w : target.windows()) PostMessageW(w.handle, WM_CLOSE, 0, 0);
+            QTest::qWait(120);
+        });
+        const auto click = [&] {
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(0)).center());
+        };
+        click();
+        QTRY_COMPARE_WITH_TIMEOUT(target.windows().size(), 1, 8000);
+        const auto child = target.windows().first().handle;
+        const auto frame = [](HWND handle) {
+            RECT r{};
+            if (SUCCEEDED(DwmGetWindowAttribute(handle, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))) && !IsRectEmpty(&r))
+                return QRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+            return nativeBounds(handle);
+        };
+        const auto above = [&] {
+            const QRect app = frame(child);
+            const QRect handler = frame(hwnd);
+            return qAbs(app.center().x() - handler.center().x()) <= 2 && app.bottom() + 1 == handler.top();
+        };
+        QTRY_VERIFY(above());
+        QTRY_VERIFY(::GetForegroundWindow() == child);
+        const auto higherThan = [](HWND upper, HWND lower) {
+            for (auto w = GetWindow(lower, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+                if (w == upper) return true;
+            return false;
+        };
+        const HWND rival = reinterpret_cast<HWND>(competitor.winId());
+        QTRY_VERIFY(GetWindowLongPtrW(child, GWL_EXSTYLE) & WS_EX_TOPMOST);
+        QTRY_VERIFY(higherThan(hwnd, child) && higherThan(child, rival));
+        QVERIFY(SetWindowPos(rival, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        QTRY_VERIFY(higherThan(hwnd, child) && higherThan(child, rival));
+        QVERIFY(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+        const auto original = nativeBounds(child).size();
+        click();
+        QTRY_VERIFY(IsIconic(child));
+        QTRY_VERIFY(!(GetWindowLongPtrW(child, GWL_EXSTYLE) & WS_EX_TOPMOST));
+        QTRY_VERIFY(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+        owner.move(210, 290);
+        owner.activateWindow();
+        click();
+        QTRY_VERIFY(!IsIconic(child) && above());
+        QCOMPARE(nativeBounds(child).size(), original);
+        QCOMPARE(target.windows().size(), 1);
+        for (auto* screen : QGuiApplication::screens()) {
+            if (screen == owner.screen()) continue;
+            owner.move(screen->availableGeometry().center() - owner.rect().center());
+            QTRY_COMPARE(owner.screen(), screen);
+            QTRY_COMPARE(MonitorFromWindow(child, MONITOR_DEFAULTTONEAREST),
+                         MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+            break;
+        }
+        ShowWindowAsync(child, SW_MAXIMIZE);
+        QTRY_VERIFY(IsZoomed(child));
+        click();
+        QTRY_VERIFY(IsIconic(child));
+        click();
+        QTRY_VERIFY(!IsZoomed(child) && above() && MonitorFromWindow(child, MONITOR_DEFAULTTONEAREST) ==
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+        MONITORINFO monitor{sizeof(monitor)};
+        QVERIFY(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor));
+        const RECT work = monitor.rcWork;
+        const auto placeOwner = [&](int w, int h) {
+            click();
+            QTRY_VERIFY(IsIconic(child));
+            QVERIFY(SetWindowPos(hwnd, nullptr, work.left, work.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE));
+            owner.activateWindow();
+            click();
+        };
+        placeOwner((work.right - work.left) / 2, work.bottom - work.top);
+        QTRY_COMPARE(frame(child).left(), frame(hwnd).right() + 1);
+        QVERIFY(!frame(child).intersects(frame(hwnd)));
+        placeOwner(work.right - work.left, (work.bottom - work.top) / 2);
+        QTRY_COMPARE(frame(child).top(), frame(hwnd).bottom() + 1);
+        QVERIFY(!frame(child).intersects(frame(hwnd)));
+        QVERIFY(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+        click();
+        QTRY_VERIFY(IsIconic(child));
+        QVERIFY(top.setPinned(hwnd, false).isEmpty());
+        QTRY_VERIFY(!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST));
+        click();
+        QTRY_VERIFY(!IsIconic(child) && higherThan(hwnd, child) &&
+                    (GetWindowLongPtrW(child, GWL_EXSTYLE) & WS_EX_TOPMOST));
+        click();
+        QTRY_VERIFY(IsIconic(child));
+        QTRY_VERIFY(!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST));
+        owner.activateWindow();
+        emit list->customContextMenuRequested(list->visualItemRect(list->item(1)).center());
+        auto* menu = launcher.findChild<QMenu*>("pinOptions");
+        QVERIFY(menu && menu->isVisible());
+        QCOMPARE(menu->actions().size(), 2);
+        QCOMPARE(menu->actions().last()->text(), "Unpin");
+        menu->actions().last()->trigger();
+        menu->close();
+        QCOMPARE(settings.value("launcher/pins").toStringList(), QStringList{target.id});
+    }
+
+    void installedAppPicker() {
+        QTemporaryDir temp;
+        QSettings settings(temp.filePath("layout.ini"), QSettings::IniFormat);
+        AppLauncher launcher(settings, nullptr);
+        auto* add = launcher.findChild<QToolButton*>("pinApplication");
+        QVERIFY(add);
+        int count = 0;
+        QTimer::singleShot(0, &launcher, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* list = dialog->findChild<QListWidget*>("installedApplications");
+            if (list && list->count()) {
+                count = list->count();
+                dialog->findChild<QLineEdit*>()->setText(list->item(0)->text());
+                dialog->accept();
+            } else dialog->reject();
+        });
+        add->click();
+        QVERIFY(count > 0);
+        const auto saved = settings.value("launcher/pins").toStringList();
+        QCOMPARE(saved.size(), 1);
+        QVERIFY(saved.first().startsWith("app:"));
+    }
+
+    void transcriptReportsErrorsAndPreservesUtf8() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        TranscriptStore store;
+        const auto file = temp.filePath("captions.txt");
+        QVERIFY(store.Open(file.toStdWString()));
+        QVERIFY(store.AppendLines({L"café", L"two"}, 0, 2));
+        QVERIFY(store.Close());
+        QVERIFY(!store.AppendLines({L"closed"}, 0, 1));
+        QFile saved(file);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const auto bytes = saved.readAll();
+        QVERIFY(bytes.startsWith("\xef\xbb\xbf"));
+        QVERIFY(bytes.endsWith("caf\xc3\xa9\r\ntwo\r\n"));
+        saved.close();
+        QVERIFY(store.Open(file.toStdWString()));
+        const auto lock = CreateFileW(file.toStdWString().c_str(), GENERIC_READ | GENERIC_WRITE,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(lock != INVALID_HANDLE_VALUE);
+        auto release = qScopeGuard([&] { CloseHandle(lock); });
+        QVERIFY(LockFile(lock, 0, 0, MAXDWORD, 0));
+        QVERIFY(!store.AppendLines({L"blocked"}, 0, 1));
+        QVERIFY(UnlockFile(lock, 0, 0, MAXDWORD, 0));
+        QVERIFY(store.Close());
+        QWidget sidebar;
+        CaptionPane pane(&sidebar, nullptr);
+        Settings settings;
+        settings.hotkeyVirtualKey = 0;
+        settings.transcriptPath = temp.path().toStdWString();
+        settings.captionSource = CaptionSourcePreference::ChromeLiveCaption;
+        QVERIFY(pane.initialize(settings));
+        auto* warning = pane.findChild<QLabel*>("recordingWarning");
+        QVERIFY(warning);
+        QTRY_VERIFY(!warning->isHidden());
+        QVERIFY(warning->text().contains("Save"));
+        QCoreApplication::postEvent(&pane, new CaptionStatus(L"Connected"));
+        QCoreApplication::sendPostedEvents(&pane);
+        QVERIFY(!warning->isHidden());
+    }
+
+    void formattingClockShowsLocalTime() {
+        QWidget sidebar;
+        CaptionPane pane(&sidebar, nullptr);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        auto* bar = pane.findChild<QWidget*>("captionFormattingBar");
+        auto* clock = pane.findChild<QLabel*>("captionClock");
+        QVERIFY(bar && clock);
+        QVERIFY(clock->alignment().testFlag(Qt::AlignLeft));
+        QVERIFY(QRegularExpression("^(0[1-9]|1[0-2]):[0-5][0-9] (AM|PM)$").match(clock->text()).hasMatch());
+        clock->clear();
+        QTRY_COMPARE_WITH_TIMEOUT(clock->text(), QTime::currentTime().toString("hh:mm AP"), 2500);
+        for (int width : {950, pane.minimumWidth()}) {
+            pane.resize(width, 350);
+            QCoreApplication::processEvents();
+            verifyControlsFit(bar, {"captionClock", "captionFont", "captionSize", "captionSpacing"});
+            QCOMPARE(clock->x(), bar->layout()->contentsMargins().left());
+            QVERIFY(clock->width() >= clock->fontMetrics().horizontalAdvance(clock->text()));
+        }
+    }
+
     void formattingDropdownsIgnoreMouseWheel() {
         QWidget sidebar;
         CaptionPane pane(&sidebar, nullptr);
@@ -1095,7 +1330,7 @@ private slots:
         QVERIFY(columns);
         verifyMeetingsDivider(columns);
         const int previousSpan = savedDividerWidth > 0 ? savedDividerWidth : 48 + 2 * 6;
-        QCOMPARE(window.width(), previous.width() - previousSpan + columns->handleWidth());
+        QCOMPARE(window.width(), AppLauncher::railWidth + previous.width() - previousSpan + columns->handleWidth());
         QCOMPARE(columns->sizes().first(), settings.sidePanelWidth);
         QCOMPARE(columns->sizes().last(), previous.width() - previousSpan - settings.sidePanelWidth);
     }
@@ -1214,7 +1449,7 @@ private slots:
             QCOMPARE(columns->sizes().first(), expandedWidths.first());
             QCOMPARE(captions->width(), expandedWidths.last());
             QCOMPARE(view->viewport()->width(), transcriptViewport);
-            QCOMPARE(window.size(), QSize(expandedWidths.first() + divider->width() + expandedWidths.last(), expandedWindow.height()));
+            QCOMPARE(window.size(), QSize(AppLauncher::railWidth + expandedWidths.first() + divider->width() + expandedWidths.last(), expandedWindow.height()));
             const auto dragDivider = [divider](int distance) {
                 const QPoint start(divider->width() / 2, divider->height() / 4);
                 QTest::mousePress(divider, Qt::LeftButton, {}, start);
@@ -1264,7 +1499,7 @@ private slots:
             collapse->click();
             QTRY_COMPARE(captions->width(), narrowWidths.last());
             QCOMPARE(columns->sizes().first(), narrowWidths.first());
-            QCOMPARE(window.size(), QSize(narrowWidths.first() + divider->width() + narrowWidths.last(), narrowWindow.height()));
+            QCOMPARE(window.size(), QSize(AppLauncher::railWidth + narrowWidths.first() + divider->width() + narrowWidths.last(), narrowWindow.height()));
             auto* chromeWindows = logPanel->findChild<QComboBox*>("chromeWindowCombo");
             QVERIFY(logPanel->isVisible() && chromeWindows && logPanel->rect().contains(boundsIn(chromeWindows, logPanel)));
             QTest::mouseClick(expand, Qt::LeftButton);
@@ -1327,13 +1562,13 @@ private slots:
         controller->setMeetingsCollapsed(true);
         QCOMPARE(reopened.size(), maximizedWindow);
         verifyMeetingsDivider(columns);
-        QCOMPARE(columns->sizes(), QList<int>({maximizedWindow.width() - columns->handleWidth() - maximizedWidths.last(),
+        QCOMPARE(columns->sizes(), QList<int>({columns->width() - columns->handleWidth() - maximizedWidths.last(),
                                                0, maximizedWidths.last()}));
         controller->setMeetingsCollapsed(false);
         QCOMPARE(columns->sizes(), maximizedWidths);
         controller->setMeetingsCollapsed(true);
         reopened.showNormal();
-        QTRY_COMPARE(reopened.size(), QSize(normalWidths.first() + columns->handleWidth() + normalWidths.last(), normalWindow.height()));
+        QTRY_COMPARE(reopened.size(), QSize(AppLauncher::railWidth + normalWidths.first() + columns->handleWidth() + normalWidths.last(), normalWindow.height()));
         QCOMPARE(columns->sizes(), QList<int>({normalWidths.first(), 0, normalWidths.last()}));
         controller->setMeetingsCollapsed(false);
         QCOMPARE(reopened.size(), normalWindow);
